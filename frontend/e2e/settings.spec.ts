@@ -436,8 +436,11 @@ test("pending loads and saves expose progress and prevent duplicate mutations", 
   const state = await workspace(page)
   let loaded!: () => void
   state.loading = new Promise<void>((resolve) => { loaded = resolve })
+  // Independent sections may expose loading status at the same time.
+  state.exaLoading = state.loading
+  state.storageLoading = state.loading
   await page.getByRole("button", { name: "Settings", exact: true }).click()
-  await expect(page.getByRole("status")).toHaveText("Loading settings...")
+  await expect(page.getByRole("status").filter({ hasText: /^Loading settings\.\.\.$/ })).toHaveText("Loading settings...")
   await expect(page.getByRole("form", { name: "AI settings" })).toHaveCount(0)
   loaded()
   await expect(page.getByLabel("Provider", { exact: true })).toBeVisible()
