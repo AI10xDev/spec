@@ -44,7 +44,9 @@ async function workspace(page: Page) {
     const method = route.request().method()
     let body: unknown = null
     let status = 200
-    if (path === "/api/settings") {
+    if (path === "/api/settings/execution") {
+      body = { selected: "wss", disabled: false, options: [{ kind: "wss", configured: false, target: null, workspace: null }, { kind: "ssh", configured: false, target: null, workspace: null }] }
+    } else if (path === "/api/settings") {
       if (method === "GET") {
         await state.loading
         if (state.loadError) { status = 503; body = { error: "unavailable" } }

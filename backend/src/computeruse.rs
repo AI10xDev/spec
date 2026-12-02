@@ -51,7 +51,7 @@ impl Config {
     fn validate(&self, remote: Option<&Remote>) -> Result<()> {
         if remote.is_none() {
             return Err(invalid(
-                "Computeruse requires the existing SSH Remote configuration",
+                "Computeruse requires the selected Remote configuration",
             ));
         }
         path_parts(&self.local)?;
@@ -156,6 +156,7 @@ fn configured(app: &App) -> Result<(&Config, &Remote)> {
 }
 
 pub async fn status(State(app): State<App>) -> Json<serde_json::Value> {
+    let app = app.selected_app();
     let config = configured(&app).ok().map(|(config, _)| config);
     Json(serde_json::json!({
         "configured": config.is_some(),
@@ -166,6 +167,7 @@ pub async fn status(State(app): State<App>) -> Json<serde_json::Value> {
 }
 
 pub async fn file(State(app): State<App>) -> Result<Json<SharedFile>> {
+    let app = app.selected_app();
     let (config, remote) = configured(&app)?;
     exchange(
         remote,
@@ -215,14 +217,14 @@ async fn exchange(remote: &Remote, request: serde_json::Value) -> Result<SharedF
                 } else {
                     StatusCode::BAD_GATEWAY
                 },
-                "Shared-file SSH operation failed or exceeded its limits".into(),
+                "Shared-file transport operation failed or exceeded its limits".into(),
             ));
         }
     };
     if !status.success() {
         return Err(Error(
             StatusCode::BAD_GATEWAY,
-            "Shared-file SSH helper failed".into(),
+            "Shared-file transport helper failed".into(),
         ));
     }
     let value: serde_json::Value = serde_json::from_slice(&out).map_err(|_| {
@@ -462,6 +464,7 @@ pub async fn run(
 }
 
 async fn synchronize(app: App, input: Push, launch: bool) -> Result<Json<serde_json::Value>> {
+    let app = app.selected_app();
     let guard = admission(&app).await?;
     if launch
         && app
@@ -536,6 +539,7 @@ async fn synchronize(app: App, input: Push, launch: bool) -> Result<Json<serde_j
 }
 
 pub async fn pull(State(app): State<App>, Json(input): Json<Pull>) -> Result<Json<Document>> {
+    let app = app.selected_app();
     let guard = admission(&app).await?;
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {

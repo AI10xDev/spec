@@ -784,7 +784,8 @@ async fn workflow_capability_fails_closed_without_using_legacy_runner() {
             format!(
                 "spec() {{ touch \"$HOME/provider-started\"; }}\n{}\n",
                 if capability == "missing" {
-                    String::new()
+                    // Isolate from a real coordinator installed on the test host.
+                    "export SPEC_WORKFLOW_RUNNER=\"$HOME/absent-workflow-runner\"".to_owned()
                 } else {
                     "export SPEC_WORKFLOW_RUNNER=\"$HOME/workflow-runner\"".into()
                 }

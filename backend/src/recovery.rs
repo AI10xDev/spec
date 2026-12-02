@@ -335,14 +335,15 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
             job.stage.clone(),
         )
     };
-    let mut snapshot = match &app.remote {
+    let remote = app.remote_for_identity(&identity);
+    let mut snapshot = match &remote {
         Some(remote) if remote.identity() == identity => remote.snapshot(id, cancel, &name).await,
         _ => Err("remote configuration does not match the saved run".into()),
     };
     if cancel && let Err(error) = &snapshot {
         return Err(Error(StatusCode::BAD_GATEWAY, error.clone()));
     }
-    let result = if let (Some(remote), Ok((status, _, _))) = (&app.remote, &mut snapshot) {
+    let result = if let (Some(remote), Ok((status, _, _))) = (&remote, &mut snapshot) {
         workflow::result(remote, id, &name, stage.as_deref(), status).await
     } else {
         None
@@ -365,7 +366,7 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
             .as_ref()
             .is_ok_and(|(status, _, _)| status != "running" && !status.starts_with("unknown"))
     {
-        match &app.remote {
+        match &remote {
             Some(remote) => remote.session_id(id, &name).await.ok(),
             None => None,
         }

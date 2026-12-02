@@ -14,3 +14,7 @@
 *.out
 __pycache__/
 /.spec-setup/
+
+# Local WSS validation environment
+.venv/
+__pycache__/

@@ -35,6 +35,7 @@ mod azure_realtime;
 mod chat;
 mod completion;
 mod computeruse;
+mod events;
 mod feature_review;
 mod memory;
 mod project_search;
@@ -46,6 +47,7 @@ mod research;
 mod research_settings;
 mod settings;
 mod storage;
+mod transport;
 mod workflow;
 use azure_realtime::AzureRealtime;
 use completion::Completion;
@@ -64,6 +66,8 @@ struct App {
     root: PathBuf,
     token: String,
     remote: Option<Remote>,
+    transports: Option<Arc<transport::Store>>,
+    events: Arc<events::Tickets>,
     computeruse: Arc<computeruse::Bridge>,
     completion: Option<Completion>,
     research: Arc<research_settings::Store>,
@@ -548,6 +552,7 @@ async fn approve(
 }
 
 async fn repository(State(app): State<App>) -> Result<Json<serde_json::Value>> {
+    let app = app.selected_app();
     let status = match &app.remote {
         Some(remote) => remote
             .repository_status()
@@ -575,6 +580,10 @@ async fn repository_save(
 }
 
 async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>> {
+    let app = match &input {
+        RunInput::Continue(id, _) | RunInput::Approve(id) | RunInput::Queued(id) => app.bound_app(id)?,
+        _ => app.selected_app(),
+    };
     let queued_parent = match &input {
         RunInput::Queued(id) => Some(id.clone()),
         _ => None,
@@ -606,7 +615,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let optimization = project_optimization || matches!(&input, RunInput::Optimize(_));
     let remote = app.remote.as_ref().ok_or_else(|| Error(
         if repository_save { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST },
-        "Remote execution is disabled. Set SPEC_SSH_TARGET and SPEC_SSH_WORKSPACE on the local Rust server, then restart it.".into(),
+        "Remote execution is disabled: selected transport is not configured. Configure WSS or explicitly select configured SSH in Settings; there is no automatic fallback.".into(),
     ))?;
     recovery::initialize(&app)?;
     let pending: Vec<_> = app
@@ -1141,10 +1150,31 @@ async fn active_runs(State(app): State<App>) -> Result<Json<Vec<ActiveRun>>> {
     Ok(Json(runs))
 }
 
+// Full snapshots replace earlier text; withhold only an unfinished UTF-8 suffix
+// until the next capture. Invalid complete bytes remain explicitly lossy.
+fn output_text(bytes: &[u8]) -> String {
+    let mut offset = 0;
+    let mut end = bytes.len();
+    while offset < bytes.len() {
+        match std::str::from_utf8(&bytes[offset..]) {
+            Ok(_) => break,
+            Err(error) => match error.error_len() {
+                Some(length) => offset += error.valid_up_to() + length,
+                None => {
+                    end = offset + error.valid_up_to();
+                    break;
+                }
+            },
+        }
+    }
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
 async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Output>> {
     recovery::initialize(&app)?;
     drop(recovery::restore(&app, &id)?);
     recovery::refresh(&app, &id, false).await?;
+    let app = app.bound_app(&id)?;
     let _files = app.files.lock().unwrap();
     let jobs = app.jobs.lock().unwrap();
     let job = jobs
@@ -1155,8 +1185,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
         id: job.id.clone(),
         name: job.name.clone(),
         status: job.status.clone(),
-        output: String::from_utf8_lossy(&job.output.iter().copied().collect::<Vec<_>>())
-            .into_owned(),
+        output: output_text(&job.output.iter().copied().collect::<Vec<_>>()),
         truncated: job.truncated,
         recoverable: job.recover || (job.stage.is_some() && job.attached),
         continuable: !app.performance && !job.repository_save && !job.optimization,
@@ -1188,6 +1217,7 @@ async fn output_log(
     let _guard = recovery::run_gate(&app, &id).await;
     drop(recovery::restore(&app, &id)?);
     let job = recovery::load(&app, &id)?;
+    let app = app.bound_app(&id)?;
     let remote = app
         .remote
         .as_ref()
@@ -1209,8 +1239,7 @@ async fn output_log(
                 id,
                 name,
                 status: format!("unavailable ({error})"),
-                output: String::from_utf8_lossy(&cached.output.iter().copied().collect::<Vec<_>>())
-                    .into_owned(),
+                output: output_text(&cached.output.iter().copied().collect::<Vec<_>>()),
                 truncated: cached.truncated,
                 recoverable: cached.recover || (cached.stage.is_some() && cached.attached),
                 continuable: !cached.repository_save && !cached.optimization,
@@ -1297,7 +1326,7 @@ async fn output_log(
         name,
         recoverable,
         status,
-        output: String::from_utf8_lossy(&bytes).into_owned(),
+        output: output_text(&bytes),
         truncated,
         continuable: !job.repository_save && !job.optimization,
         stage: job.stage.clone(),
@@ -1343,7 +1372,11 @@ async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Json<s
     Ok(Json(response))
 }
 
-fn retained_remote<'a>(app: &'a App, name: &str) -> Result<&'a Remote> {
+fn retained_remote(app: &App, name: &str) -> Result<Remote> {
+    let app = match recovery::latest(app, name)? {
+        Some(id) => app.bound_app(&id)?,
+        None => app.selected_app(),
+    };
     read(&app.root, name)?;
     let remote = app.remote.as_ref().ok_or_else(|| {
         Error(
@@ -1351,15 +1384,15 @@ fn retained_remote<'a>(app: &'a App, name: &str) -> Result<&'a Remote> {
             "Remote execution is disabled".into(),
         )
     })?;
-    if let Some(id) = recovery::latest(app, name)?
-        && recovery::load(app, &id)?.remote_identity != remote.identity()
+    if let Some(id) = recovery::latest(&app, name)?
+        && recovery::load(&app, &id)?.remote_identity != remote.identity()
     {
         return Err(Error(
             StatusCode::BAD_GATEWAY,
             "Remote configuration does not match the saved run".into(),
         ));
     }
-    Ok(remote)
+    Ok(remote.clone())
 }
 
 async fn retained_runs(
@@ -1414,7 +1447,9 @@ fn router(app: App) -> Router {
             get(|State(app): State<App>| async move {
                 let completion = app.ai_completion().is_some();
                 Json(serde_json::json!({
-                    "execution": app.remote.is_some(),
+                    "execution": app.remote.is_some() || app.transports.as_ref().is_some_and(|s| !s.remotes.is_empty()),
+                    "newExecution": app.selected_app().remote.is_some(),
+                    "events": true,
                     "computeruse": app.computeruse.config.is_some(),
                     "completion": completion,
                     "chat": completion,
@@ -1437,6 +1472,8 @@ fn router(app: App) -> Router {
                 .delete(research_settings::delete)
                 .layer(DefaultBodyLimit::max(research_settings::MAX_BODY)),
         )
+        .route("/api/settings/execution", get(transport::get).put(transport::put))
+        .route("/api/events/ticket", post(events::ticket))
         .route("/api/files", get(list))
         .route(
             "/api/settings/storage",
@@ -1511,6 +1548,7 @@ fn router(app: App) -> Router {
         .merge(performance)
         .layer(DefaultBodyLimit::max(MAX_FILE * 6 + 1024))
         .route_layer(middleware::from_fn_with_state(app.clone(), authenticate))
+        .route("/api/events", get(events::upgrade))
         .with_state(app)
 }
 
@@ -1567,10 +1605,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let _lock = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusiveNonblock)
         .map_err(|(_, error)| format!("Workspace is already served: {error}"))?;
-    let remote = Remote::from_env()?;
-    let computeruse = Arc::new(computeruse::Bridge::new(computeruse::Config::from_env(
-        remote.as_ref(),
-    )?));
+    let disabled = std::env::var("SPEC_EXECUTION_DISABLED").as_deref() == Ok("1");
+    let ssh = if disabled { None } else { Remote::from_env()? };
+    let wss = if disabled { None } else { Remote::wss_from_env()? };
     let completion = Completion::from_env();
     let ui = std::env::var("SPEC_UI_DIR").unwrap_or_else(|_| "../frontend/dist".into());
     let settings = Arc::new(settings::Store::from_env(
@@ -1594,10 +1631,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         eprintln!("Azure Realtime voice disabled: {error}. Text chat configuration is unchanged.");
         None
     });
+    let transports = Arc::new(
+        transport::Store::open(
+            settings.execution_file(),
+            ssh.into_iter().chain(wss).collect(),
+            disabled,
+        ).map_err(|e| e.1)?,
+    );
+    let remote = transports.selected();
+    let computeruse = Arc::new(computeruse::Bridge::new(computeruse::Config::from_env(
+        remote.as_ref(),
+    )?));
+
     let app = App {
         root,
         token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         remote,
+        transports: Some(transports),
+        events: Arc::default(),
         computeruse,
         completion,
         research: Arc::new(research_settings::Store::open(
@@ -1646,7 +1697,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     if app.remote.is_some() {
         eprintln!(
-            "WARNING: SSH spec build requests automatic tool approval (SPEC_BUILD_AUTO=1) with remote user privileges. Only run trusted specs."
+            "WARNING: Remote spec build requests automatic tool approval (SPEC_BUILD_AUTO=1) with remote user privileges. Only run trusted specs."
         );
     }
     let queue_worker = queued_builds::spawn(app.clone());

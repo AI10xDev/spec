@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { ExecutionSettings } from "./execution-settings"
 import { StorageSettings } from "./storage-settings"
 import { ExaSettings } from "./exa-settings"
 
@@ -138,6 +139,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
         </fieldset>
         <p className="settings-footnote">Reset removes the saved profile: chat and completions return to the server environment, while repository-save and Performance return to execution host defaults. Staged builds reject all saved profiles and require host-configured Astra, with optional Sol advisory supervision. Resetting does not configure or verify those host agents. Saving does not test connectivity or download a model.</p>
       </form>}
+      <ExecutionSettings api={api} onChanged={onChanged} />
       <ExaSettings api={api} onBusy={setExaBusy} />
       <StorageSettings api={api} />
     </div>

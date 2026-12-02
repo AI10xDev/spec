@@ -8,6 +8,7 @@ fn server(root: &Path) -> Command {
         .current_dir(root)
         .env("SPEC_WORKSPACE", root.join("editor"))
         .env("SPEC_PORT", "0")
+        .env("SPEC_EXECUTION_TRANSPORT", "ssh")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

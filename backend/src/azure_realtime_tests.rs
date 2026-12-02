@@ -382,7 +382,7 @@ async fn authentication_capabilities_and_disabled_routes_are_independent() {
         assert_eq!(config.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
             response_json(config).await,
-            json!({"execution": false, "completion": false,
+            json!({"execution": false, "events": true, "newExecution": false, "completion": false,
             "chat": false, "computeruse": false, "realtime": openai, "azureRealtime": azure})
         );
         if !azure {

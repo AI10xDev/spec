@@ -8,14 +8,19 @@ if (( $# > 1 )) || [[ "${1:-}" != '' && "${1:-}" != --local ]]; then
   exit 2
 fi
 
-# Configure SSH and resolve key paths before changing directories.
-source "$root/scripts/ssh-config.bash"
+# WSS is the default. Do not contact SSH while starting a WSS workspace.
+export SPEC_EXECUTION_TRANSPORT="${SPEC_EXECUTION_TRANSPORT:-wss}"
 if [[ "${1:-}" == --local ]]; then
+  export SPEC_EXECUTION_DISABLED=1
   unset SPEC_SSH_TARGET SPEC_SSH_WORKSPACE SPEC_SSH_KEY SPEC_SSH_BINARY
-else
+  unset SPEC_WSS_URL SPEC_WSS_WORKSPACE SPEC_WSS_TOKEN_FILE SPEC_WSS_PYTHON
+elif [[ "$SPEC_EXECUTION_TRANSPORT" == ssh ]]; then
+  source "$root/scripts/ssh-config.bash"
   spec_configure_remote
-  spec_prepare_remote
-  printf 'Remote workspace: %s:%s\n' "$SPEC_SSH_TARGET" "$SPEC_SSH_WORKSPACE"
+  printf 'SSH workspace: %s:%s\n' "$SPEC_SSH_TARGET" "$SPEC_SSH_WORKSPACE"
+elif [[ "$SPEC_EXECUTION_TRANSPORT" != wss ]]; then
+  printf 'SPEC_EXECUTION_TRANSPORT must be wss or ssh\n' >&2
+  exit 2
 fi
 
 cd -- "$root/backend"

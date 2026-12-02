@@ -10,6 +10,7 @@ import { FeatureReview } from "./feature-review"
 import { DeepResearch } from "./deep-research"
 import { BuildProgress } from "./progress"
 import { RunReport } from "./run-report"
+import { streamRun } from "./run-stream"
 import { Settings } from "./settings"
 import { ProjectPicker } from "./project-picker"
 import { ActiveRuns } from "./active-runs"
@@ -42,6 +43,8 @@ function App() {
   })
   const [connected, setConnected] = useState(false)
   const [execution, setExecution] = useState(false)
+  const [newExecution, setNewExecution] = useState(false)
+  const [events, setEvents] = useState(false)
   const [computeruseAvailable, setComputeruseAvailable] = useState(false)
   const [computeruse, setComputeruse] = useState<ComputeruseStatus | null>(null)
   const [computeruseError, setComputeruseError] = useState("")
@@ -186,9 +189,11 @@ function App() {
 
   async function refreshConfig() {
     const request = ++configRequest.current
-    const config = await api<{ execution: boolean; computeruse?: boolean; completion: boolean; chat: boolean; realtime: boolean; azureRealtime: boolean }>("/config")
+    const config = await api<{ execution: boolean; newExecution?: boolean; events?: boolean; computeruse?: boolean; completion: boolean; chat: boolean; realtime: boolean; azureRealtime: boolean }>("/config")
     if (request !== configRequest.current) return
     setExecution(config.execution)
+    setNewExecution(config.newExecution ?? config.execution)
+    setEvents(config.events === true)
     setComputeruseAvailable(config.computeruse === true)
     setCompletion(config.completion)
     setChat(config.chat)
@@ -310,6 +315,17 @@ function App() {
   }, [tabs, queuedFeedback])
 
   useEffect(() => {
+    // New servers stream; old API fixtures retain their existing polling contract.
+    if (events) {
+      const stops = Object.values(outputs).filter((item) => item.recoverable && loadingOutput?.id !== item.id).map((item) =>
+        streamRun(api, item.id, false, (next) => setOutputs((items) => {
+          const previous = items[next.name]
+          if (previous?.id !== next.id || (!previous.recoverable && next.recoverable)) return items
+          return { ...items, [next.name]: next.status.startsWith("unavailable") ? { ...next, output: previous.output, truncated: previous.truncated } : next }
+        }), () => setOutputs((items) => items[item.name]?.id === item.id
+          ? { ...items, [item.name]: { ...items[item.name], transportUnavailable: true } } : items)))
+      return () => stops.forEach((stop) => stop())
+    }
     // Let an explicit disk read finish without a poll invalidating its result.
     let cancelled = false
     const timers: ReturnType<typeof setTimeout>[] = []
@@ -342,7 +358,7 @@ function App() {
       if (item.recoverable && loadingOutput?.id !== item.id) void poll(item)
     }
     return () => { cancelled = true; timers.forEach(clearTimeout) }
-  }, [pendingRuns, loadingOutput, token])
+  }, [pendingRuns, loadingOutput, token, events])
 
   const associateQueuedBuilds = useEffectEvent(async (items: QueuedBuild[], signal: AbortSignal) => {
     for (const item of items) {
@@ -535,6 +551,10 @@ function App() {
   useEffect(() => {
     if (!optimization?.recoverable) return
     const id = optimization.id
+    if (events) return streamRun(api, id, true, (next) => {
+      setOptimization((item) => item?.id === id && item.recoverable ? next : item)
+      if (!next.recoverable) setPerformanceRefresh((value) => value + 1)
+    }, () => setOptimization((item) => item?.id === id ? { ...item, transportUnavailable: true } : item))
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
@@ -557,7 +577,7 @@ function App() {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [optimization?.id, optimization?.recoverable, token])
+  }, [optimization?.id, optimization?.recoverable, token, events])
 
   async function open(name: string) {
     const intent = ++navigation.current
@@ -661,9 +681,9 @@ function App() {
       if (window.confirm("Save this editor snapshot to the shared local and remote text files, then launch the configured computeruse callback on the server computer? It may send instructions and screenshots to a model, incur costs, and control the desktop if the operator enabled --execute. This does not run a remote spec build.")) void save("computeruse")
       return
     }
-    if (settings || analytics || !tab || busy || submitting.current || !execution || queuedForFile || (fileOutput?.recoverable && !canQueueBuild)) return
+    if (settings || analytics || !tab || busy || submitting.current || (!newExecution && !fileOutput?.recoverable) || queuedForFile || (fileOutput?.recoverable && !canQueueBuild)) return
     const queue = !!fileOutput?.recoverable
-    const action = queue ? "Save and queue this editor snapshot for a fresh builder run after the current build finishes successfully? The queue survives page closure and server restart. Later saves do not replace this snapshot. Failure or Stop pauses the queue." : "Send this saved spec over SSH and run the builder stage?"
+    const action = queue ? "Save and queue this editor snapshot for a fresh builder run after the current build finishes successfully? The queue survives page closure and server restart. Later saves do not replace this snapshot. Failure or Stop pauses the queue." : "Send this saved spec over the selected execution connection and run the builder stage?"
     if (window.confirm(`${action} Builder reports require explicit Approve & implement before a fresh integrator can implement end-to-end. Editing, feedback and queued work never grant that approval. Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. The web server and editor files stay local.`)) void save(queue ? "queue" : "build")
   }
 
@@ -1019,7 +1039,7 @@ function App() {
               setTabs((items) => items.map((item) => item.name === editor.name ? { ...item, content } : item))
             }} />)}
             {!tab && <div className="empty-editor"><span aria-hidden="true">✳</span><h2>Start with a spec.</h2><p>Create a file on the left, describe your idea,<br />then save it when you're ready.</p></div>}
-            <footer className="toolbar"><span>{tab ? `${tab.content.split("\n").length} lines · ${new TextEncoder().encode(tab.content).length} bytes` : "UTF-8"}</span><div><button disabled={!tab} onClick={download}>Download</button><button aria-pressed={sharing} disabled={!tab || busy || (!sharing && (!computeruseAvailable || !computeruse?.configured))} title={computeruseAvailable ? "Toggle shared-file mode; enabling saves without running" : "Configure SPEC_COMPUTERUSE_LOCAL_FILE, SPEC_COMPUTERUSE_REMOTE_FILE and SPEC_COMPUTERUSE_COMMAND on the local server"} onClick={() => void toggleComputeruse()}>Computeruse: {sharing ? "on" : "off"}</button><button disabled={!tab || busy} onClick={() => void save()}>Save</button><button className="primary" disabled={!tab || busy || (sharing ? computeruseBlocked : !execution || queuedForFile || (!!fileOutput?.recoverable && !canQueueBuild))} title={sharing ? "Save & run: local computeruse callback (Ctrl/Cmd+Enter)" : fileOutput?.recoverable ? "Save & run: queue snapshot until successful finalization (Ctrl/Cmd+Enter)" : "Save & run (Ctrl/Cmd+Enter)"} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={requestBuild}>Save & run ↗</button></div></footer>
+            <footer className="toolbar"><span>{tab ? `${tab.content.split("\n").length} lines · ${new TextEncoder().encode(tab.content).length} bytes` : "UTF-8"}</span><div><button disabled={!tab} onClick={download}>Download</button><button aria-pressed={sharing} disabled={!tab || busy || (!sharing && (!computeruseAvailable || !computeruse?.configured))} title={computeruseAvailable ? "Toggle shared-file mode; enabling saves without running" : "Configure SPEC_COMPUTERUSE_LOCAL_FILE, SPEC_COMPUTERUSE_REMOTE_FILE and SPEC_COMPUTERUSE_COMMAND on the local server"} onClick={() => void toggleComputeruse()}>Computeruse: {sharing ? "on" : "off"}</button><button disabled={!tab || busy} onClick={() => void save()}>Save</button><button className="primary" disabled={!tab || busy || (sharing ? computeruseBlocked : (!newExecution && !fileOutput?.recoverable) || queuedForFile || (!!fileOutput?.recoverable && !canQueueBuild))} title={sharing ? "Save & run: local computeruse callback (Ctrl/Cmd+Enter)" : fileOutput?.recoverable ? "Save & run: queue snapshot until successful finalization (Ctrl/Cmd+Enter)" : "Save & run (Ctrl/Cmd+Enter)"} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={requestBuild}>Save & run ↗</button></div></footer>
             {computeruseAvailable && <section className="computeruse-panel" aria-label="Computeruse shared files">
               <strong>{sharing ? `Computeruse mode: ${sharedName}` : "Computeruse shared files"}</strong>
               <p>Save &amp; run targets {sharing ? "the local computeruse callback" : "remote spec build"}. Enabling saves to the shared files without executing. Autosave only updates the editor file. Mode resets on page reload.</p>
@@ -1051,7 +1071,7 @@ function App() {
             </div>}
           </section>
           <OutputWindow>{(windowControl, detached) => <section className="output-pane" aria-label="Output and logs pane">
-            <div className="pane-heading"><div><span className="eyebrow">02 / OUTPUT</span><h2>Output & logs</h2></div><div className="output-window-actions"><span className="badge">{output?.stage === "builder" ? "Builder / " : output?.stage === "integrator" ? "Integrator / " : ""}{output?.transportUnavailable ? `${output.status} (connection unavailable)` : output?.status ?? "Idle"}</span>{windowControl}</div></div>
+            <div className="pane-heading"><div><span className="eyebrow">02 / OUTPUT</span><h2>Output & logs</h2></div><div className="output-window-actions"><span className="badge">{output?.transport ? `${output.transport.toUpperCase()} / ` : ""}{output?.stage === "builder" ? "Builder / " : output?.stage === "integrator" ? "Integrator / " : ""}{output?.transportUnavailable ? `${output.status} (connection unavailable)` : output?.status ?? "Idle"}</span>{windowControl}</div></div>
             {detached && <>
               <p className="hint">Keep the workspace open for live output and queued follow-ups. This window follows the selected file. Close this window to restore the panel.</p>
               {error && <div role="alert" className="error">{error}<button aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
@@ -1097,7 +1117,7 @@ function App() {
             </section>}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}
-            <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (outputView === "optimization" ? "No Performance output loaded. Select Recover latest Performance to retry recovery. To run Gemma RL (built) through its own fresh builder session, click Performance and enter a project folder relative to the remote workspace or an absolute remote path. No editor tab is needed. Optional editor content is builder instructions, not necessarily JSON, and is sent without saving locally. No automatic rebuild, model or dataset download, or data fabrication. Performance runs and cancellation are independent of spec runs." : execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>
+            <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (outputView === "optimization" ? "No Performance output loaded. Select Recover latest Performance to retry recovery. To run Gemma RL (built) through its own fresh builder session, click Performance and enter a project folder relative to the remote workspace or an absolute remote path. No editor tab is needed. Optional editor content is builder instructions, not necessarily JSON, and is sent without saving locally. No automatic rebuild, model or dataset download, or data fabrication. Performance runs and cancellation are independent of spec runs." : execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over the selected WSS or SSH connection. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nOpen Settings → Execution connection. WSS is the default and must be configured by the operator; SSH is an explicit alternative. There is no silent fallback. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>
             {!historical && output && outputView === "file" && output.continuable === true && <form className="chat-composer build-feedback" onSubmit={(event) => { event.preventDefault(); submitFeedback() }}>
               <label htmlFor="build-feedback">Feedback to build session</label>
               {output.stage && <span>{output.stage === "builder" ? "Revise Builder only. Feedback is not approval to implement." : "Continue Integrator in the same implementation session."}</span>}

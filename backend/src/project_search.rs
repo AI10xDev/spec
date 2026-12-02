@@ -26,6 +26,7 @@ pub async fn search(
     State(app): State<App>,
     Json(input): Json<Query>,
 ) -> Result<Json<SearchResult>> {
+    let app = app.selected_app();
     let query = input.query.trim();
     if query.is_empty()
         || query.len() > 100

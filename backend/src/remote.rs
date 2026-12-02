@@ -83,7 +83,68 @@ impl Remote {
         Ok(Some(remote))
     }
 
+    pub fn is_wss(&self) -> bool {
+        self.target.starts_with("wss://")
+    }
+
+    pub fn wss_from_env() -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let Some(target) = std::env::var("SPEC_WSS_URL").ok() else {
+            return Ok(None);
+        };
+        let remote = Self {
+            target,
+            directory: std::env::var("SPEC_WSS_WORKSPACE").map_err(|_| "Set SPEC_WSS_WORKSPACE to the bridge workspace")?,
+            binary: std::env::var_os("SPEC_WSS_PYTHON").map(PathBuf::from).ok_or("Set SPEC_WSS_PYTHON to the absolute Python interpreter with websockets installed")?,
+            key: Some(std::env::var_os("SPEC_WSS_TOKEN_FILE").map(PathBuf::from).ok_or("Set SPEC_WSS_TOKEN_FILE to a private service credential file")?),
+            performance: false,
+        };
+        remote.validate()?;
+        Ok(Some(remote))
+    }
+
+    fn operation(&self, mut request: serde_json::Value, script: String) -> Command {
+        if !self.is_wss() {
+            return self.ssh(script);
+        }
+        request["performance"] = self.performance.into();
+        request["workspace"] = self.directory.clone().into();
+        if request.get("upload").is_none() {
+            request["upload"] = 0.into();
+        }
+        let mut command = Command::new(&self.binary);
+        command
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                include_str!("wss-client.py"),
+                &request.to_string(),
+            ])
+            .env("SPEC_BRIDGE_URL", &self.target)
+            .env("SPEC_BRIDGE_TOKEN_FILE", self.key.as_ref().unwrap());
+        command
+    }
+
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.is_wss() {
+            let url = reqwest::Url::parse(&self.target).map_err(|_| "Invalid WSS URL")?;
+            if url.scheme() != "wss"
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || url.path() != "/bridge"
+                || !self.directory.starts_with('/')
+                || self.directory.chars().any(char::is_control)
+                || !self.binary.is_absolute()
+                || !self.binary.is_file()
+                || self.key.as_ref().is_none_or(|key| !key.is_absolute())
+            {
+                return Err("WSS requires a credential-free wss://host[:port]/bridge URL, absolute workspace, Python and token file paths".into());
+            }
+            return Ok(());
+        }
         if self.target.is_empty()
             || self.target.starts_with('-')
             || !self
@@ -217,7 +278,7 @@ impl Remote {
     }
 
     pub fn project_search_command(&self) -> Command {
-        self.ssh(format!(
+        self.operation(serde_json::json!({"op": "search", "upload": -1}), format!(
             "bash --noprofile --norc -c {} -- {} {}",
             quote("export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}\"; exec timeout --signal=TERM --kill-after=2s 45s python3 -I -B -c \"$1\" \"$2\""),
             quote(include_str!("project-search.py")),
@@ -226,10 +287,13 @@ impl Remote {
     }
 
     pub fn computeruse_command(&self) -> Command {
-        self.ssh(format!(
-            "python3 -I -B -c {}",
-            quote(include_str!("computeruse-file.py")),
-        ))
+        self.operation(
+            serde_json::json!({"op": "computeruse", "upload": -1}),
+            format!(
+                "python3 -I -B -c {}",
+                quote(include_str!("computeruse-file.py")),
+            ),
+        )
     }
 
     pub fn continuation_command(
@@ -323,34 +387,40 @@ impl Remote {
         stage: &str,
         handoff_bytes: usize,
     ) -> Command {
-        self.ssh(format!(
-            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-            quote(&format!(
-                "[[ $7 {} performance ]] || exit 125\n{}",
-                if self.performance { "==" } else { "!=" },
-                include_str!("remote-build.bash"),
-            )),
-            quote(&self.directory),
-            bytes,
-            quote(&if self.performance {
-                // Execute the pinned lock selection without changing the retained upload.
-                include_str!("remote-alias.bash")
-                    .replace("performance-request.json", "performance-launch.json")
-            } else {
-                include_str!("remote-alias.bash").to_owned()
-            }),
-            quote(include_str!("remote-supervisor.bash")),
-            quote(id),
-            quote(name),
-            quote(mode),
-            quote(include_str!("remote-repository.bash")),
-            quote(session_id),
-            config_bytes,
-            profile_bytes,
-            quote(include_str!("remote-provider.bash")),
-            quote(stage),
-            quote(&handoff_bytes.to_string()),
-        ))
+        self.operation(
+            serde_json::json!({"op": "start", "bytes": bytes, "id": id, "name": name,
+            "mode": mode, "session": session_id, "config_bytes": config_bytes,
+            "profile_bytes": profile_bytes, "stage": stage, "handoff_bytes": handoff_bytes,
+            "upload": bytes + config_bytes + profile_bytes + handoff_bytes}),
+            format!(
+                "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                quote(&format!(
+                    "[[ $7 {} performance ]] || exit 125\n{}",
+                    if self.performance { "==" } else { "!=" },
+                    include_str!("remote-build.bash"),
+                )),
+                quote(&self.directory),
+                bytes,
+                quote(&if self.performance {
+                    // Execute the pinned lock selection without changing the retained upload.
+                    include_str!("remote-alias.bash")
+                        .replace("performance-request.json", "performance-launch.json")
+                } else {
+                    include_str!("remote-alias.bash").to_owned()
+                }),
+                quote(include_str!("remote-supervisor.bash")),
+                quote(id),
+                quote(name),
+                quote(mode),
+                quote(include_str!("remote-repository.bash")),
+                quote(session_id),
+                config_bytes,
+                profile_bytes,
+                quote(include_str!("remote-provider.bash")),
+                quote(stage),
+                quote(&handoff_bytes.to_string()),
+            ),
+        )
     }
 
     pub async fn build_result(&self, id: &str, name: &str) -> Result<BuildResult, String> {
@@ -358,13 +428,16 @@ impl Remote {
             return Err("Performance does not produce staged build results".into());
         }
         let mut child = self
-            .ssh(format!(
-                "timeout --kill-after=1s 10s python3 -I -B -c {} {} {} {}",
-                quote(include_str!("remote-result.py")),
-                quote(&self.directory),
-                quote(id),
-                quote(name),
-            ))
+            .operation(
+                serde_json::json!({"op": "result", "id": id, "name": name}),
+                format!(
+                    "timeout --kill-after=1s 10s python3 -I -B -c {} {} {} {}",
+                    quote(include_str!("remote-result.py")),
+                    quote(&self.directory),
+                    quote(id),
+                    quote(name),
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -418,13 +491,16 @@ impl Remote {
 
     pub async fn session_id(&self, id: &str, name: &str) -> Result<String, String> {
         let mut child = self
-            .ssh(format!(
-                "timeout --kill-after=1s 10s bash --noprofile --norc -c {} -- {} {} {}",
-                quote(&self.scoped_script(include_str!("remote-session.bash"))),
-                quote(&self.directory),
-                quote(id),
-                quote(name),
-            ))
+            .operation(
+                serde_json::json!({"op": "session", "id": id, "name": name}),
+                format!(
+                    "timeout --kill-after=1s 10s bash --noprofile --norc -c {} -- {} {} {}",
+                    quote(&self.scoped_script(include_str!("remote-session.bash"))),
+                    quote(&self.directory),
+                    quote(id),
+                    quote(name),
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -494,11 +570,14 @@ impl Remote {
 
     pub async fn repository_status(&self) -> Result<RepositoryStatus, String> {
         let mut child = self
-            .ssh(format!(
-                "timeout --kill-after=1s 10s bash --noprofile --norc -c {} -- {}",
-                quote(include_str!("remote-repository.bash")),
-                quote(&self.directory),
-            ))
+            .operation(
+                serde_json::json!({"op": "repository"}),
+                format!(
+                    "timeout --kill-after=1s 10s bash --noprofile --norc -c {} -- {}",
+                    quote(include_str!("remote-repository.bash")),
+                    quote(&self.directory),
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -578,7 +657,7 @@ impl Remote {
             16384
         };
         let mut child = self
-            .ssh(format!(
+            .operation(serde_json::json!({"op": "retained", "id": id.unwrap_or(""), "name": name, "full": full_report}), format!(
                 "timeout --kill-after=1s 10s python3 -I -c {} {} {} {} {}",
                 quote(include_str!("remote-retained.py")),
                 quote(&self.directory),
@@ -640,14 +719,17 @@ impl Remote {
         name: &str,
     ) -> Result<(String, Vec<u8>, bool), String> {
         let mut child = self
-            .ssh(format!(
-                "bash -c {} -- {} {} {} {}",
-                quote(&self.scoped_script(include_str!("remote-recover.bash"))),
-                quote(&self.directory),
-                quote(id),
-                if cancel { "cancel" } else { "snapshot" },
-                quote(name),
-            ))
+            .operation(
+                serde_json::json!({"op": "snapshot", "id": id, "name": name, "cancel": cancel}),
+                format!(
+                    "bash -c {} -- {} {} {} {}",
+                    quote(&self.scoped_script(include_str!("remote-recover.bash"))),
+                    quote(&self.directory),
+                    quote(id),
+                    if cancel { "cancel" } else { "snapshot" },
+                    quote(name),
+                ),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

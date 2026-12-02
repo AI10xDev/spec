@@ -14,6 +14,11 @@ Review its report, then explicitly **Approve & implement** to start a fresh
 Integrator for end-to-end work. Feedback revises the same stage; saving and queues
 never grant approval. See [staged builds](docs/SUPERVISED_BUILDS.md).
 
+**Execution connection:** WSS (secure WebSocket) is now the default; SSH remains
+selectable in Settings. Configure the authenticated VM bridge using
+[WSS setup, security and recovery](docs/WSS.md). There is no hidden SSH fallback.
+Existing runs retain their original transport identity when the preference changes.
+
 ## Choose Your Starting Point
 
 | I want to... | Start here |
@@ -136,8 +141,8 @@ folder of ordinary text files, not nested folders or links to files elsewhere.
 Skip this section if you only want to write and organize specs.
 
 **Installing this app does not install the AI coding engine.** Coding runs use
-SSH, a secure connection to another Linux machine where your project and coding
-engine are already installed. You may need help from whoever manages your team's
+WSS by default, or explicitly selected SSH, to another Linux machine where your
+project and coding engine are already installed. You may need help from whoever manages your team's
 development server.
 
 Before continuing, you or that person must:
@@ -145,10 +150,16 @@ Before continuing, you or that person must:
 1. Put a checkout of your project on a trusted development server, with its dependencies and tests ready. Use a separate branch for the task.
 2. Explicitly install OpenCode from [AI10x/opencode-fork](https://github.com/AI10x/opencode-fork) `main` commit `e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation, with Bun, a rebuilt compatible engine and remote Astra configuration. Sol is optional read-only advice, not a required model or approval gate.
 3. Follow the [staged execution-host setup](docs/SUPERVISED_BUILDS.md#execution-host-setup). In trusted remote `~/.bash_aliases`, export `SPEC_WORKFLOW_RUNNER=/absolute/path/to/script/run-spec.sh` pointing to an executable. The adapter requires `--workflow-version` to print exactly `spec-workflow-v1` plus a newline, then invokes that runner directly. There is no legacy `spec build` fallback for builds or continuations. Install the trusted runtime `~/projects/Agent.md` separately; the repo's `Agent.md` is only a snapshot, not deployed policy.
-4. Connect over SSH once, verify the server's identity through a trusted channel, and confirm you can sign in. The app cannot stop to ask for a password or key passphrase; use an SSH agent for an encrypted key.
+4. For WSS, install and configure the [VM bridge](docs/WSS.md) and its TLS certificate and service token. For SSH compatibility only, connect over SSH once, verify the server's identity through a trusted channel, and confirm you can sign in. The app cannot stop to ask for a password or key passphrase; use an SSH agent for an encrypted key.
 
-Stop the local-only app. From the Spec folder on **your own computer**, start it
-with your actual connection details:
+Stop the local-only app and follow [WSS setup](docs/WSS.md) for the default path.
+The older release tag above does not include this new transport; use this
+implementation revision for both the backend and VM helpers.
+
+### SSH Compatibility (Explicit Alternative)
+
+From the Spec folder on **your own computer**, start with your actual SSH details
+and select SSH in **Settings → Execution connection** if a preference was saved:
 
 ```sh
 unset SPEC_COMMAND
@@ -156,7 +167,7 @@ SPEC_WORKSPACE="$HOME/specs" \
 SPEC_SSH_TARGET="user@build-host" \
 SPEC_SSH_KEY="$HOME/.ssh/spec_ed25519" \
 SPEC_SSH_WORKSPACE="/home/user/my-app" \
-./run.sh
+SPEC_EXECUTION_TRANSPORT=ssh ./run.sh
 ```
 
 Replace the example values before running:
@@ -168,15 +179,15 @@ Replace the example values before running:
 | `SPEC_SSH_KEY` | An existing private-key file on your computer. Use `SPEC_SSH_KEY=""` instead if your SSH configuration/agent already supplies the identity. |
 | `SPEC_SSH_WORKSPACE` | The full path to your project's checkout on the server. |
 
-Do not simply drop `--local` without supplying your settings: the launcher's
-defaults refer to the original developer's machine setup.
+Dropping `--local` selects WSS by default and does not prepare or contact an SSH
+host. An unconfigured WSS connection does not fall back to SSH.
 
 **Your local project files are not synced.** Spec uploads the saved task
 description, not your project's source tree. It does not install your project's
 dependencies or copy changed code back to your computer. Review the changes in
 the server's checkout and bring them back through your normal Git workflow.
 Spec also does not deploy or upgrade the host runner, engine or policy. No live
-host deployment was performed for this documentation update.
+host deployment was performed for this transport implementation.
 
 Use a development environment, not production. A coding run can edit files,
 execute commands, use available credentials, and incur AI charges. Automatic
@@ -209,7 +220,7 @@ with **Reset to environment** before staged builds; this does not configure remo
 Astra for you. Repository-save, Optimize and Performance keep their separate
 provider behavior.
 
-For remote runs, a saved AI profile, including its API key, is sent over SSH to a
+For remote runs, a saved AI profile, including its API key, is sent over the selected authenticated WSS or SSH connection to a
 private temporary file on the server. Trust that server and the account running
 the agent with those credentials. Settings are stored privately, but are not
 encrypted at rest.

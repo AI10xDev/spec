@@ -119,6 +119,12 @@ impl Store {
         Ok(store)
     }
 
+    pub fn execution_file(&self) -> PrivateFile {
+        let mut name = self.file.path.file_name().unwrap().to_os_string();
+        name.push(".execution.json");
+        PrivateFile { path: self.file.path.with_file_name(name) }
+    }
+
     pub fn research_file(&self) -> PrivateFile {
         let mut name = self.file.path.file_name().unwrap().to_os_string();
         name.push(".research.json");

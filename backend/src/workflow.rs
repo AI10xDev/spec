@@ -47,10 +47,7 @@ pub(super) fn approvable(app: &App, job: &Job) -> Result<bool> {
         || job.dirty
         || validate(job).is_err()
         || report(job).is_none()
-        || app
-            .remote
-            .as_ref()
-            .is_none_or(|remote| remote.identity() != job.remote_identity)
+        || app.remote_for_identity(&job.remote_identity).is_none()
     {
         return Ok(false);
     }

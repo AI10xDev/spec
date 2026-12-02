@@ -12,6 +12,12 @@ let workspace: string
 let url: string
 
 test.beforeEach(async ({ context }) => {
+  // This suite retains the legacy polling API contract (including deliberately
+  // mocked non-UUID recovery records). wss.spec.ts covers real socket delivery.
+  await context.route("**/api/config", async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...await response.json(), events: false } })
+  })
   // Keep the real spec-run fixture independent of the Performance builder backend.
   await context.route("**/api/performance", (route) => route.fulfill({ json: null }))
   await context.route("**/api/performance/runs", (route) => route.fulfill({ json: [] }))
@@ -125,7 +131,7 @@ async function startServer(execution = true) {
       SPEC_PORT: url ? new URL(url).port : "0",
       SPEC_UI_DIR: process.env.SPEC_E2E_UI_DIR ?? path.resolve("dist"),
       SPEC_COMMAND: undefined,
-      SPEC_SSH_TARGET: execution ? "fixture@host" : undefined,
+      SPEC_EXECUTION_TRANSPORT: "ssh", SPEC_SSH_TARGET: execution ? "fixture@host" : undefined,
       SPEC_SSH_WORKSPACE: execution ? path.join(directory, "remote-project") : undefined,
       SPEC_SSH_BINARY: execution ? path.join(directory, "ssh-fixture") : undefined,
       SPEC_SSH_KEY: undefined,

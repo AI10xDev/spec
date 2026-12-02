@@ -36,6 +36,8 @@ pub(super) fn app(root: &FsPath) -> App {
         root: root.to_owned(),
         token: "test-token".into(),
         remote: None,
+        transports: None,
+        events: Arc::default(),
         computeruse: Arc::default(),
         completion: None,
         research: Arc::new(research_settings::Store::open(

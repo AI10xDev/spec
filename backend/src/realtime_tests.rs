@@ -172,7 +172,7 @@ async fn auth_disabled_and_enabled_configuration() {
     assert_eq!(config.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
         response_json(config).await,
-        json!({"execution": false, "computeruse": false, "completion": false, "chat": false, "realtime": true, "azureRealtime": false})
+        json!({"execution": false, "events": true, "newExecution": false, "computeruse": false, "completion": false, "chat": false, "realtime": true, "azureRealtime": false})
     );
     mock.state.realtime = None;
     let config =

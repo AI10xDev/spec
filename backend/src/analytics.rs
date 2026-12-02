@@ -44,7 +44,7 @@ pub(super) async fn report(
         runs: Vec::new(),
         warnings: Vec::new(),
     };
-    if app.remote.is_some() || associated.is_some() || run_id.is_some() {
+    if app.selected_app().remote.is_some() || associated.is_some() || run_id.is_some() {
         let remote = retained_remote(&app, &name)?;
         if let Some(id) = run_id.or(associated).filter(|_| !browse) {
             result.report = Some(

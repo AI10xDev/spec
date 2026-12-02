@@ -152,10 +152,7 @@ pub(super) async fn enqueue(
         || parent.repository_save
         || parent.optimization
         || parent.name != input.name
-        || app
-            .remote
-            .as_ref()
-            .is_none_or(|remote| remote.identity() != parent.remote_identity)
+        || app.remote_for_identity(&parent.remote_identity).is_none()
         || recovery::latest(&app, &input.name)?.as_deref() != Some(&id)
         || stopped(&app, &id)?
         || (!parent.recover && parent.status != "completed")
