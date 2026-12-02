@@ -704,12 +704,16 @@ instructions = pathlib.Path(env["SPEC_BUILD_INSTRUCTIONS_FILE"]).read_text()
 assert "Stage scope for this invocation: " + stage in instructions
 assert "Implement only pending requirements" not in instructions
 if stage == "integrator":
+    assert "Do not keep the run active waiting for approval" not in instructions
     handoff = pathlib.Path(env["SPEC_BUILD_HANDOFF_FILE"])
     assert handoff == run.resolve() / "handoff.json"
     assert handoff.read_bytes() == env["EXPECTED_HANDOFF"].encode()
     assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
     assert json.loads(handoff.read_text())["stage"] == "builder"
 else:
+    assert "Finish this planning sweep with the handoff in your final response" in instructions
+    assert "Do not keep the run active waiting for approval" in instructions
+    assert "Approval starts a separate Integrator run" in instructions
     assert "SPEC_BUILD_HANDOFF_FILE" not in env
     assert not (run / "handoff.json").exists()
 with open(run / "result.json", "x") as result:

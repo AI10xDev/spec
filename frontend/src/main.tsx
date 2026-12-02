@@ -147,7 +147,30 @@ function App() {
   const canQueueBuild = !!queuedBuilds && !queueError && !!fileOutput?.recoverable && fileOutput.continuable && !stoppedIds.current.has(fileOutput.id)
   // Autosaving an edit must not make an older builder report locally approvable again.
   const builderEdited = !!output && !!tab && (dirty(tab) || (editVersions.current.get(tab.name) ?? 0) !== (builderVersions[output.id] ?? 0))
-  const canApprove = !!output && !!tab && output.name === tab.name && fileOutput?.id === output.id && !historical && outputView === "file" && execution && !busy && !settings && !analytics && !loadingOutput && !retainedView?.loading && !!queuedBuilds && !queueError && !queuedForFile && !message && !builderEdited && !stoppedIds.current.has(output.id) && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.stage === "builder" && output.approvable === true && !!output.report?.trim()
+  const approvalBlocker = getApprovalBlocker()
+  const canApprove = approvalBlocker === null
+
+  function getApprovalBlocker(): string | null {
+    if (!output || !tab || output.name !== tab.name || fileOutput?.id !== output.id || historical || outputView !== "file" || output.stage !== "builder") return "Select the latest associated Builder output to approve it."
+    if (!execution) return "Remote execution is disabled. Configure the execution host before approval."
+    if (settings || analytics) return "Close Settings or Analytics in the workspace before approval."
+    if (loadingOutput || retainedView?.loading) return "Checking the associated run. Approval is paused until recovery finishes."
+    if (busy) return "Waiting for the current operation to finish before approval."
+    if (builderEdited) return "Editor changes are not covered by this report. Save & run a new builder before approval, even if those edits were autosaved."
+    if (message) return "Send your feedback to revise the builder, or clear the feedback draft before approval."
+    if (queueError) return "Saved build queue status is unavailable. Refresh approval status to check for queued revisions."
+    if (!queuedBuilds) return "Checking the saved build queue before approval."
+    if (queuedForFile) return "Resolve queued revisions before approval. Queued work never approves integration."
+    if (stoppedIds.current.has(output.id)) return "Stop was requested for this Builder. Recover its status before starting a new Builder; stopped runs cannot be approved."
+    if (output.transportUnavailable) return "The connection failed while checking this Builder. Refresh approval status to recover it without starting another run."
+    if (output.status === "running") return "The Builder is still running. A plan in the logs is not a validated report. The Builder must finish its planning run before you can approve it."
+    if (output.recoverable) return "Builder completion or report retrieval is unconfirmed. Refresh approval status to recover the result; do not rerun just to recover output."
+    if (output.status.includes("invalid or missing build result")) return "The Builder did not publish a valid report. Plan text in the logs cannot be approved. Check the execution host's staged runner and its result.json publication before starting a new Builder."
+    if (output.status !== "completed") return "This Builder did not complete successfully and cannot be approved. Review the harness status and logs below."
+    if (!output.report?.trim()) return "No validated Builder report is available. A plan in the logs is not enough. Refresh approval status; if the report is still missing, check the execution host's staged runner and its result.json publication."
+    if (output.approvable !== true) return "The server has not marked this Builder approvable. Refresh approval status. Approval requires the latest durable Builder report, an unchanged saved spec, the same execution host, and no pending queued build."
+    return null
+  }
 
   async function api<T>(path: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
     // Every cancellation surface must revoke queued execution before any network I/O.
@@ -718,6 +741,7 @@ function App() {
     try {
       await api(`/runs/${item.parent_id}/queued-build`, {}, "DELETE")
       setQueuedBuilds((items) => items?.filter((queued) => queued.parent_id !== item.parent_id) ?? null)
+      await recoverOutput(item.name)
       setNotice(`Removed queued entry for ${item.name}. If dispatch already started, use Stop run to cancel its build.`)
     } catch (error) { fail(error) }
     finally { setQueueRefresh((value) => value + 1); submitting.current = false; setBusy(false) }
@@ -1089,8 +1113,10 @@ function App() {
             {output && <RunReport output={output} />}
             {!historical && outputView === "file" && output?.stage === "builder" && <section className="build-feedback chat-composer" aria-label="Builder approval">
               <strong>Review before implementation</strong>
-              <span>{builderEdited ? "Editor changes are not covered by this report. Save & run a new builder before approval, even if those edits were autosaved." : message ? "Send your feedback to revise the builder, or clear the feedback draft before approval." : queuedForFile ? "Resolve queued revisions before approval. Queued work never approves integration." : "Only the latest successful builder with a validated report can be approved. Review the report above; a fresh integrator starts only after explicit approval."}</span>
-              <button className="primary" disabled={!canApprove} onClick={() => void approveRun()}>Approve &amp; implement</button>
+              <span id="builder-approval-help">{approvalBlocker ?? "Review the validated Builder report above. A fresh integrator starts only after explicit approval."}</span>
+              {approvalBlocker && <span>Harness: {output.status}{output.recoverable ? " (completion not confirmed)" : ""}.</span>}
+              <button className="primary" disabled={!canApprove} aria-describedby="builder-approval-help" onClick={() => void approveRun()}>Approve &amp; implement</button>
+              {approvalBlocker && <button disabled={busy || !!loadingOutput || !execution} onClick={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }}>Refresh approval status</button>}
             </section>}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}

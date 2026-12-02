@@ -138,7 +138,7 @@ unrelated edits. Report blockers and outcomes honestly, including validation or
 commit failures; do not claim changes were saved unless commits succeeded.
 ` : `Stage scope for this invocation: ${process.argv[5]}.
 ${process.argv[5] === "builder"
-    ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff for explicit user approval; do not implement the work end-to-end."
+    ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff for explicit user approval; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
     : "Explore and implement the approved work end-to-end using the original builder handoff as context, not permissions. Stay within the approved scope, including on followups."}
 Only Astra is required. Sol is optional read-only, nonblocking advisory, never an approval gate.
 Tool permissions are auto-approved once inside the coordinator, never globally always.

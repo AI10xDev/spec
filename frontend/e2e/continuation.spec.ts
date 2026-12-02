@@ -232,20 +232,87 @@ test("staged local edits stay unapprovable after autosave until a new builder us
 })
 
 for (const scenario of [
-  { name: "missing eligibility", output: { ...builder, approvable: undefined } },
-  { name: "ineligible", output: { ...builder, approvable: false } },
-  { name: "missing report", output: { ...builder, report: null } },
-  { name: "failed", output: { ...builder, status: "failed (7)" } },
-  { name: "unresolved", output: { ...builder, recoverable: true } },
-  { name: "stale transport", output: { ...builder, transportUnavailable: true } },
-  { name: "execution disabled", output: builder, execution: false },
+  { name: "missing eligibility", output: { ...builder, approvable: undefined }, reason: "The server has not marked this Builder approvable" },
+  { name: "ineligible", output: { ...builder, approvable: false }, reason: "The server has not marked this Builder approvable" },
+  { name: "missing report", output: { ...builder, report: null }, reason: "No validated Builder report is available" },
+  { name: "failed", output: { ...builder, status: "failed (7)" }, reason: "This Builder did not complete successfully" },
+  { name: "invalid result", output: { ...builder, status: "failed (invalid or missing build result: Missing, unsafe, mismatched, or invalid successful build result.)", report: null, approvable: false }, reason: "The Builder did not publish a valid report" },
+  { name: "running", output: { ...builder, status: "running", recoverable: true, report: null, approvable: false }, reason: "The Builder is still running" },
+  { name: "unresolved", output: { ...builder, recoverable: true }, reason: "Builder completion or report retrieval is unconfirmed" },
+  { name: "stale transport", output: { ...builder, transportUnavailable: true }, reason: "The connection failed while checking this Builder" },
+  { name: "execution disabled", output: builder, execution: false, reason: "Remote execution is disabled" },
 ]) {
   test(`staged approval is disabled for ${scenario.name}`, async ({ page }) => {
     const { writes } = await workspace(page, scenario.output, scenario.execution)
     await expect(page.getByRole("button", { name: "Approve & implement", exact: true })).toBeDisabled()
+    await expect(page.getByRole("button", { name: "Approve & implement", exact: true })).toHaveAccessibleDescription(new RegExp(scenario.reason))
+    await expect(page.getByRole("region", { name: "Builder approval" })).toContainText(`Harness: ${scenario.output.status}`)
     expect(writes).toEqual([])
   })
 }
+
+for (const width of [1440, 390]) {
+  test(`staged log-only plan requires a validated report and supports read-only recovery at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const logOnly = { ...builder, output: "Implementation plan: add the feature and verify it.", report: null, approvable: false }
+    const { writes, errors } = await workspace(page, logOnly)
+    const approval = page.getByRole("region", { name: "Builder approval" })
+    const approve = approval.getByRole("button", { name: "Approve & implement", exact: true })
+    const refresh = approval.getByRole("button", { name: "Refresh approval status", exact: true })
+    await expect(approve).toBeDisabled()
+    await expect(approval).toContainText("A plan in the logs is not enough")
+    await expect(approval).not.toContainText("Review the report above")
+    await expect(page.getByRole("region", { name: "Builder report", exact: true })).toHaveCount(0)
+
+    // Reloading logs cannot turn a printed plan into a validated report.
+    await refresh.click()
+    await expect(page.getByRole("status")).toHaveText("Loaded first.md.out")
+    await expect(approve).toBeDisabled()
+    await page.route("**/api/files/first.md/run/log", route => route.fulfill({ status: 502, json: { error: "SSH unavailable" } }))
+    await refresh.click()
+    await expect(approval).toContainText("The connection failed")
+    await expect(page.getByLabel("Run output", { exact: true })).toHaveText(logOnly.output)
+    await expect(approve).toBeDisabled()
+
+    await page.route("**/api/files/first.md/run/log", route => route.fulfill({ json: builder }))
+    await refresh.click()
+    await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(builder.report)
+    await expect(approve).toBeEnabled()
+    await expect(refresh).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+test("staged running log-only plan becomes approvable only after successful report publication", async ({ page }) => {
+  const logOnly = { ...builder, status: "running", recoverable: true, report: null, approvable: false, output: "Implementation plan: ready for review." }
+  const { writes } = await workspace(page, logOnly)
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeDisabled()
+  await expect(page.getByRole("region", { name: "Builder approval" })).toContainText("The Builder must finish its planning run")
+  await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: builder }))
+  await expect(approve).toBeEnabled()
+  await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(builder.report)
+  expect(writes).toEqual([])
+})
+
+test("staged queue cancellation refreshes completed Builder eligibility without a reload", async ({ page }) => {
+  const { writes } = await workspace(page, { ...builder, approvable: false })
+  let queue = [savedBuild]
+  await page.route("**/api/queued-builds", route => route.fulfill({ json: queue }))
+  // Expose the queue through its regular poll, as on a restored workspace.
+  const cancel = page.getByRole("button", { name: "Cancel queued build for first.md", exact: true })
+  await expect(cancel).toBeVisible()
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeDisabled()
+  await expect(page.getByRole("region", { name: "Builder approval" })).toContainText("Resolve queued revisions")
+  await page.route("**/api/runs/prior-harness/queued-build", route => { queue = []; return route.fulfill({ json: {} }) })
+  await page.route("**/api/files/first.md/run", route => route.fulfill({ json: builder }))
+  await cancel.click()
+  await expect(approve).toBeEnabled()
+  expect(writes).toEqual([{ path: "/api/runs/prior-harness/queued-build", method: "DELETE", body: {} }])
+})
 
 test("staged approval is absent for legacy, retained and integrator output", async ({ page }) => {
   const { writes } = await workspace(page)
