@@ -395,6 +395,7 @@ test("mode is scoped to its tab; disabling and page reload restore normal Save a
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await expect(page.getByRole("button", { name: "Save & run" })).toBeEnabled()
   bridge.mutations.length = 0
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
   page.once("dialog", (dialog) => dialog.accept())
   await editor.press("Control+Enter")
   await expect(page.getByRole("alert")).toContainText("Normal build intercepted by fixture")

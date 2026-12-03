@@ -102,7 +102,7 @@ printf '{"version":1,"stage":"builder","report":"Builder fixture report"}' > "$S
     let item = enqueue(&state, &parent).await;
     assert_eq!(
         item,
-        body!({"parent_id":parent,"name":"a.md","revision":acknowledged.revision,"status":"waiting"})
+        body!({"parent_id":parent,"name":"a.md","revision":acknowledged.revision,"status":"waiting","handoff_mode":"manual"})
     );
     let later = save(
         &state,

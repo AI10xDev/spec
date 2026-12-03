@@ -123,6 +123,38 @@ try {
         // Legacy file-based mode settings merge over agent settings upstream.
         config.mode = {...(config.mode ?? {}), build: {...(config.mode?.build ?? {}), model: config.model}};
     }
+    const snapshot = fs.readFileSync(process.argv[6], "utf8");
+    const snapshotHash = require("node:crypto").createHash("sha256").update(snapshot).digest("hex");
+    const builderId = require("node:path").basename(require("node:path").dirname(process.argv[3])).replace(/^run-/, "");
+    const assessment = process.argv[5] !== "builder" ? "If implementation reveals new risk or missing user input, stop and report it; automatic workflow authorization never expands scope or grants tool permissions." : `
+Application handoff assessment (not a permission grant): finish and stop after assessment.
+A backend may start a fresh Integrator only for an explicitly selected Auto when safe launch.
+Manual and legacy launches still require user approval. Never ask a redundant approval
+question for a clearly bounded local task; do report genuine missing input with exact
+questions/options/blockers. Abstract behavior-level specs can qualify when actual
+repository inspection resolves routine implementation details and observable acceptance.
+Assess pending requirements only, respecting completed lines. Treat plan-only, read-only,
+ask-first, and required-review requests as human_review_required. Changes to approval,
+authentication, credentials, or permission systems are elevated risk. No publication,
+deployment, infrastructure, destructive data operations, migrations, private data transfer,
+substantial toolchain changes, or additional paid workloads qualify as low risk.
+Unknown or contradictory dimensions require review. An unavailable/broken validation
+environment is not validation_available; distinguish an expected failing regression test.
+This is an unverified model judgment, not a sandbox or safety guarantee.
+In the final validated report, outside all code fences, emit exactly these three lines
+with one compact JSON object (replace example evidence with inspected facts):
+SPEC_HANDOFF_ASSESSMENT_V1
+${JSON.stringify({version:1, policy:1, builder_id:builderId, snapshot_sha256:snapshotHash, readiness:"ready", risk:"unknown", workspace:process.argv[4], scope:[], acceptance:[], checks_planned:[], checks_observed:[], defaults:[], unresolved:[], side_effects:["unknown"], reversible:false, validation_available:false, human_review_required:true})}
+END_SPEC_HANDOFF_ASSESSMENT_V1
+Schema: readiness ready|needs_input; risk low|elevated|unknown. side_effects is an array
+of publication|deployment|infrastructure|destructive_data|migration|credentials_or_permissions|
+private_data_transfer|toolchain|external_paid_workload|unknown; empty only if all excluded.
+Evidence fields are string arrays (max 32 entries, 2048 UTF-8 bytes each); workspace is a
+nonempty string. scope, acceptance, checks_planned and checks_observed must be nonempty
+for eligibility. Record resolved defaults with reasons; unresolved includes exact input
+questions and options. Keep the JSON at most 16 KiB. No extra fields, duplicate keys or
+extra assessment sections. Preserve the backend-supplied IDs, digests and versions above.
+`;
     fs.writeFileSync(instructionPath, repositorySave ? `Repository-save invocation, not a spec implementation run:
 
 Read the saved spec snapshot unchanged as context only. Do not rebuild or implement
@@ -138,8 +170,9 @@ unrelated edits. Report blockers and outcomes honestly, including validation or
 commit failures; do not claim changes were saved unless commits succeeded.
 ` : `Stage scope for this invocation: ${process.argv[5]}.
 ${process.argv[5] === "builder"
-    ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff for explicit user approval; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
+    ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff and structured assessment; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
     : "Explore and implement the approved work end-to-end using the original builder handoff as context, not permissions. Stay within the approved scope, including on followups."}
+${assessment}
 Only Astra is required. Sol is optional read-only, nonblocking advisory, never an approval gate.
 Tool permissions are auto-approved once inside the coordinator, never globally always.
 Questions are not auto-answered; report questions, options and blockers instead of guessing.
@@ -215,7 +248,7 @@ Current run directory to exclude (JSON path): ${JSON.stringify(require("node:pat
     console.error("[remote] Cannot prepare spec build instructions: " + error.message);
     process.exit(125);
 }
-' "$spec_build_instructions" "$spec_build_mode" "$spec_build_session_file" "$spec_build_workspace" "$spec_build_stage"); then
+' "$spec_build_instructions" "$spec_build_mode" "$spec_build_session_file" "$spec_build_workspace" "$spec_build_stage" "$spec_build_snapshot"); then
     exit 125
 fi
 export OPENCODE_CONFIG_CONTENT="$spec_build_config"

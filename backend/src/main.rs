@@ -36,6 +36,7 @@ mod chat;
 mod completion;
 mod computeruse;
 mod feature_review;
+mod handoff;
 mod memory;
 mod project_search;
 mod queued_builds;
@@ -179,6 +180,8 @@ struct Entry {
 struct Run {
     name: String,
     revision: String,
+    #[serde(default)]
+    handoff_mode: handoff::Mode,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,6 +225,7 @@ enum RunInput {
     RepositorySave(Run),
     Continue(String, String),
     Approve(String),
+    Adaptive(String),
     Optimize(Optimize),
     ProjectOptimization(Performance),
     Performance(Performance),
@@ -244,6 +248,8 @@ struct Output {
     report: Option<String>,
     #[serde(default)]
     approvable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Ticket>,
 }
 
 #[derive(Serialize)]
@@ -339,6 +345,8 @@ fn save(app: &App, name: &str, input: Save) -> Result<Document> {
                 .into(),
         ));
     }
+    // Revoke before publishing changed text, even if a later save step fails.
+    handoff::revoke_file(app, name, &input.content)?;
     let mut temporary = tempfile::NamedTempFile::new_in(&app.root)?;
     temporary.write_all(input.content.as_bytes())?;
     temporary.as_file().sync_all()?;
@@ -653,10 +661,17 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     }
     let _recovery_guard = app.recovery_gate.lock().await;
     let parent_id = match &input {
-        RunInput::Continue(id, _) | RunInput::Approve(id) => Some(id.clone()),
+        RunInput::Continue(id, _) | RunInput::Approve(id) | RunInput::Adaptive(id) => {
+            Some(id.clone())
+        }
         _ => None,
     };
-    let approval = matches!(&input, RunInput::Approve(_));
+    let adaptive = matches!(&input, RunInput::Adaptive(_));
+    let approval = matches!(&input, RunInput::Approve(_) | RunInput::Adaptive(_));
+    let mut handoff_mode = match &input {
+        RunInput::Build(input) => input.handoff_mode,
+        _ => handoff::Mode::Manual,
+    };
     let mut stage =
         (!performance && !repository_save && !optimization).then(|| "builder".to_owned());
     let mut snapshot = None;
@@ -670,6 +685,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 return Ok(Json(serde_json::json!({"waiting": true})));
             };
             queued_id = Some(child_id);
+            handoff_mode = queued_builds::mode(&app, &id)?;
             (name, content, None)
         }
         RunInput::ProjectOptimization(input) => {
@@ -716,6 +732,16 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             (document.name, document.content, None)
         }
         RunInput::Continue(id, message) => {
+            {
+                let _files = app.files.lock().unwrap();
+                handoff::revoke(&app, &id, "builder_feedback")?;
+                if handoff::load(&app, &id)?.is_some_and(|t| t.child_id.is_some()) {
+                    return Err(Error(
+                        StatusCode::CONFLICT,
+                        "Handoff already started; load the linked Integrator".into(),
+                    ));
+                }
+            }
             let name = {
                 let jobs = recovery::restore(&app, &id)?;
                 let job = jobs.iter().find(|job| job.id == id).unwrap();
@@ -775,10 +801,13 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             }
             (name, message, Some(session))
         }
-        RunInput::Approve(id) => {
+        RunInput::Approve(id) | RunInput::Adaptive(id) => {
             let _files = app.files.lock().unwrap();
             let jobs = recovery::restore(&app, &id)?;
             let job = jobs.iter().find(|job| job.id == id).unwrap();
+            if adaptive {
+                handoff::require_adaptive(&app, job)?;
+            }
             workflow::require_approval(&app, job)?;
             stage = Some("integrator".into());
             snapshot = job.snapshot.clone();
@@ -835,7 +864,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let id = queued_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let (stop, mut stopped) = watch::channel(RunControl::Running);
     {
-        let _files = (queued_parent.is_some() || approval).then(|| app.files.lock().unwrap());
+        let _files = app.files.lock().unwrap();
         let mut jobs = if approval {
             // Recheck under files -> jobs and retain both locks until the new
             // latest run is durable. Save and enqueue cannot invalidate approval.
@@ -869,6 +898,26 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 format!(
                     "The {MAX_RUNS}-run limit was reached. Open Active runs to check output and remote status. Wait for a run to finish or explicitly stop one before retrying."
                 ),
+            ));
+        }
+        if approval {
+            let parent = parent_id.as_deref().unwrap();
+            handoff::claim(
+                &app,
+                jobs.iter().find(|j| j.id == parent).unwrap(),
+                &id,
+                adaptive,
+            )?;
+        }
+        if !approval
+            && queued_parent.is_none()
+            && session_id.is_none()
+            && handoff_mode == handoff::Mode::Adaptive
+            && read(&app.root, &name)?.content != content
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Saved spec changed before adaptive admission".into(),
             ));
         }
         if jobs.len() >= 32 {
@@ -912,8 +961,10 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             dirty: false,
             persistence_error: None,
         };
-        // The durable ID and latest-file pointer must exist before SSH can launch.
+        // Persist the job before intent; an orphaned intent must never authorize work.
         recovery::persist(&app, &job)?;
+        handoff::intent(&app, &job, handoff_mode)?;
+        // The durable ID and latest-file pointer must exist before SSH can launch.
         if let Err(error) = recovery::set_latest(&app, &job) {
             job.status = "failed to persist latest run; SSH was not started".into();
             job.recover = false;
@@ -978,6 +1029,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {
+            let _files = app.files.lock().unwrap();
             let mut jobs = app.jobs.lock().unwrap();
             let job = jobs.iter_mut().find(|job| job.id == id).unwrap();
             job.status = format!("failed to start SSH ({error})");
@@ -990,6 +1042,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             // No SSH process started, so the original session is safe to retry.
             if let Some(parent_id) = &parent_id {
                 recovery::set_latest(&app, &recovery::load(&app, parent_id)?)?;
+                handoff::local_failure(&app, parent_id)?;
             }
             return Err(error.into());
         }
@@ -1006,6 +1059,8 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             &id,
             if session_id.is_some() {
                 b"[started] Submitting feedback within the same stage and session. Builder feedback is not integration approval.\n"
+            } else if adaptive {
+                b"[started] Adaptive authorization: fresh Integrator for the assessed immutable snapshot. No human approval or persistent tool grant was inferred.\n"
             } else if stage.as_deref() == Some("integrator") {
                 b"[started] Explicitly approved integration in a fresh session using the original spec snapshot and approved builder handoff.\n"
             } else if repository_save {
@@ -1016,6 +1071,8 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 b"[started] Running dataset_pipe and model_pipeline for the explicit remote project. Stage metrics and artifact paths follow. Stop run cancels.\n"
             } else if optimization {
                 b"[started] Uploading the editor spec to remote ~/projects and optimizing the latest detached build using its absolute path. No iteration or time limit; Stop run cancels. Progress and gain reports follow.\n"
+            } else if handoff_mode == handoff::Mode::Adaptive {
+                b"[started] Auto when safe: Builder assessment, then at most one fresh Integrator if eligible. Questions remain unanswered; Stop or Pause revokes pending dispatch.\n"
             } else {
                 b"[started] Builder planning, exploration, and preliminary tests or experiments using the saved snapshot. Integration requires explicit user approval of the final builder report.\n"
             },
@@ -1163,6 +1220,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
         stage: job.stage.clone(),
         report: workflow::report(job),
         approvable: workflow::approvable(&app, job)?,
+        handoff: handoff::view(&app, &job.id)?,
     }))
 }
 
@@ -1217,6 +1275,7 @@ async fn output_log(
                 stage: cached.stage.clone(),
                 report: workflow::report(cached),
                 approvable: workflow::approvable(&app, cached)?,
+                handoff: handoff::view(&app, &cached.id)?,
             })));
         }
     };
@@ -1303,6 +1362,7 @@ async fn output_log(
         stage: job.stage.clone(),
         report,
         approvable,
+        handoff: handoff::view(&app, &job.id)?,
     })))
 }
 
@@ -1508,6 +1568,7 @@ fn router(app: App) -> Router {
         .route("/api/runs/{id}/cancel", post(cancel))
         .route("/api/runs/{id}/continue", post(continue_recommended))
         .route("/api/runs/{id}/approve", post(approve))
+        .route("/api/runs/{id}/handoff/pause", post(handoff::pause))
         .merge(performance)
         .layer(DefaultBodyLimit::max(MAX_FILE * 6 + 1024))
         .route_layer(middleware::from_fn_with_state(app.clone(), authenticate))

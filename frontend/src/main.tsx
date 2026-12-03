@@ -10,6 +10,8 @@ import { FeatureReview } from "./feature-review"
 import { DeepResearch } from "./deep-research"
 import { BuildProgress } from "./progress"
 import { RunReport } from "./run-report"
+import { LaunchMode, HandoffStatus, ApprovalControls, pendingHandoff } from "./handoff"
+import type { HandoffMode, Handoff } from "./handoff"
 import { Settings } from "./settings"
 import { ProjectPicker } from "./project-picker"
 import { ActiveRuns } from "./active-runs"
@@ -25,7 +27,7 @@ type Repository = { connected: boolean; dirty: boolean; directory: string | null
 type Output = RunOutput & { continuable: boolean }
 type RetainedRuns = { runs: { id: string; modified: number }[]; truncated: boolean }
 type PerformanceRun = Pick<Output, "id" | "name" | "status">
-type QueuedBuild = { parent_id: string; name: string; revision: string; status: "waiting" | "started" | "paused"; id?: string; reason?: string }
+type QueuedBuild = { handoff_mode?: HandoffMode; parent_id: string; name: string; revision: string; status: "waiting" | "started" | "paused"; id?: string; reason?: string }
 type ComputeruseRun = { id: string; name: string; status: string; output: string; truncated: boolean }
 type ComputeruseStatus = { configured: boolean; local_path: string | null; remote_path: string | null; run: ComputeruseRun | null }
 type SharedFile = { content: string; revision: string | null }
@@ -75,6 +77,8 @@ function App() {
   const [windowFocused, setWindowFocused] = useState(() => document.hasFocus() && !document.hidden)
   const [repository, setRepository] = useState<Repository | null>(null)
   const [repositoryError, setRepositoryError] = useState("")
+  const [handoffModes, setHandoffModes] = useState<Record<string, HandoffMode>>({})
+  const handoffMode = handoffModes[active] ?? "adaptive"
   const [outputs, setOutputs] = useState<Record<string, Output>>({})
   const [feedback, setFeedback] = useState<Record<string, string>>({})
   const [previousFeedback, setPreviousFeedback] = useState<Record<string, string>>({})
@@ -141,7 +145,7 @@ function App() {
   const canContinue = !!output && !historical && outputView === "file" && execution && !busy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.continuable === true
   const canQueueFeedback = !!output && !historical && outputView === "file" && execution && !actionBusy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && !stoppedIds.current.has(output.id) && output.continuable === true && (output.status === "running" || (output.status === "completed" && !output.recoverable))
   const message = output ? feedback[output.id] ?? "" : ""
-  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable)
+  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started")
   const pendingRuns = blockingRuns.map((item) => item.id).join(",")
   const performanceBlockers = [...(performanceRuns ?? []).filter((run) => run.id !== optimization?.id), ...(optimization?.recoverable ? [optimization] : [])]
   const performanceBlocked = !performanceRecovered || performanceRuns === null || !!performanceListError || !!performanceBlockers.length
@@ -154,6 +158,8 @@ function App() {
 
   function getApprovalBlocker(): string | null {
     if (!output || !tab || output.name !== tab.name || fileOutput?.id !== output.id || historical || outputView !== "file" || output.stage !== "builder") return "Select the latest associated Builder output to approve it."
+    if (output.handoff?.status === "needs_input") return "Needs input. Send the missing answer to revise the Builder before implementation."
+    if (output.handoff?.child_id) return "Implementation was already reserved. Load the linked Integrator; do not retry approval."
     if (!execution) return "Remote execution is disabled. Configure the execution host before approval."
     if (settings || analytics) return "Close Settings or Analytics in the workspace before approval."
     if (loadingOutput || retainedView?.loading) return "Checking the associated run. Approval is paused until recovery finishes."
@@ -345,12 +351,18 @@ function App() {
           if (previous?.id !== next.id) return items
           if (!previous.recoverable && next.recoverable) return items
           // Failed recovery can return an older cache than an explicit disk read.
-          const output = next.status.startsWith("unavailable")
+          // Handoff-only polling after terminal completion must not replace a
+          // newer explicit disk-log snapshot with the backend's bounded cache.
+          const output = next.status.startsWith("unavailable") || (previous.status === "completed" && next.status === "completed" && !previous.recoverable && !next.recoverable)
             ? { ...next, output: previous.output, truncated: previous.truncated }
             : next
           return { ...items, [next.name]: output }
         })
-        if (next.recoverable) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
+        if (next.handoff?.child_id && next.handoff.status === "started") {
+          const child = await api<Output>(`/runs/${next.handoff.child_id}`)
+          if (cancelled || child.name !== next.name) return
+          setOutputs((items) => items[next.name]?.id === next.id ? { ...items, [next.name]: child } : items)
+        } else if (next.recoverable || pendingHandoff(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
       } catch (error) {
         if (cancelled) return
         setOutputs((items) => items[output.name]?.id === output.id
@@ -362,7 +374,7 @@ function App() {
     }
     // A background tab must not leave repository saving blocked by stale status.
     for (const item of Object.values(outputs)) {
-      if (item.recoverable && loadingOutput?.id !== item.id) void poll(item)
+      if ((item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started") && loadingOutput?.id !== item.id) void poll(item)
     }
     return () => { cancelled = true; timers.forEach(clearTimeout) }
   }, [pendingRuns, loadingOutput, token])
@@ -657,13 +669,13 @@ function App() {
       }
       if (mode === "file") return
       if (parent) {
-        const item = await api<QueuedBuild>(`/runs/${parent.id}/queued-build`, { name: document.name, revision: document.revision })
+        const item = await api<QueuedBuild>(`/runs/${parent.id}/queued-build`, { name: document.name, revision: document.revision, ...(mode === "repository" ? {} : { handoff_mode: handoffMode }) })
         queuedVersions.current.set(`${item.parent_id}:${item.revision}`, editVersion)
         setQueuedBuilds((items) => [...(items ?? []).filter((queued) => queued.parent_id !== item.parent_id), item])
         setNotice(`Saved and queued ${document.name}. This snapshot runs after confirmed successful finalization, even if this page closes. Later edits are not included.`)
         return
       }
-      const job = await api<{ id: string }>(mode === "repository" ? "/repository/save" : "/runs", { name: document.name, revision: document.revision })
+      const job = await api<{ id: string }>(mode === "repository" ? "/repository/save" : "/runs", { name: document.name, revision: document.revision, ...(mode === "repository" ? {} : { handoff_mode: handoffMode }) })
       setBuilderVersions((items) => ({ ...items, [job.id]: editVersion }))
       setOutputs((items) => ({ ...items, [document.name]: { ...job, name: document.name, output: "Starting…", status: "running", truncated: false, recoverable: true, continuable: mode !== "repository", stage: mode === "repository" ? null : "builder", report: null, approvable: false } }))
       setOutputView("file")
@@ -686,6 +698,7 @@ function App() {
     }
     if (settings || analytics || !tab || busy || submitting.current || !execution || queuedForFile || (fileOutput?.recoverable && !canQueueBuild)) return
     const queue = !!fileOutput?.recoverable
+    if (handoffMode === "adaptive") { void save(queue ? "queue" : "build"); return }
     const action = queue ? "Save and queue this editor snapshot for a fresh builder run after the current build finishes successfully? The queue survives page closure and server restart. Later saves do not replace this snapshot. Failure or Stop pauses the queue." : "Send this saved spec over SSH and run the builder stage?"
     if (window.confirm(`${action} Builder reports require explicit Approve & implement before a fresh integrator can implement end-to-end. Editing, feedback and queued work never grant that approval. Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. The web server and editor files stay local.`)) void save(queue ? "queue" : "build")
   }
@@ -771,8 +784,15 @@ function App() {
     })
   }
 
-  function submitFeedback() {
+  async function submitFeedback() {
     if (!output || queuedIds.current.has(output.id) || !message.trim() || message.includes("\0") || new TextEncoder().encode(message).length > 16 * 1024) return
+    if (output.stage === "builder" && output.handoff?.mode === "adaptive") {
+      try {
+        const paused = await api<Handoff>(`/runs/${output.id}/handoff/pause`, {})
+        if (paused.child_id) throw new Error(`Implementation already started (${paused.child_id}); load and stop the Integrator. Feedback was not sent.`)
+        setOutputs((items) => items[output.name]?.id === output.id ? { ...items, [output.name]: { ...items[output.name], handoff: paused } } : items)
+      } catch (error) { fail(error); return }
+    }
     if (canContinue) { void continueRun(message); return }
     if (!canQueueFeedback || stoppedIds.current.has(output.id)) return
     queuedIds.current.add(output.id)
@@ -797,6 +817,10 @@ function App() {
     setError("")
     setNotice(`Submitting ${message === undefined ? "recommendation" : "feedback"} for ${name}...`)
     try {
+      if (target.stage === "builder" && target.handoff?.mode === "adaptive") {
+        const paused = await api<Handoff>(`/runs/${id}/handoff/pause`, {})
+        if (paused.child_id) throw new Error(`Implementation already started (${paused.child_id}). Load the linked Integrator and stop it there if needed; feedback was not sent.`)
+      }
       const job = await api<{ id: string }>(`/runs/${id}/continue`, message === undefined ? {} : { message })
       setPreviousFeedback((items) => {
         const previous = message ?? items[id]
@@ -818,6 +842,23 @@ function App() {
       setNotice("")
       fail(error)
     } finally { submitting.current = false; setBusy(false) }
+  }
+
+  async function loadHandoffChild(target: Output) {
+    if (!target.handoff?.child_id) return
+    try {
+      const child = await api<Output>(`/runs/${target.handoff.child_id}`)
+      if (child.name !== target.name || child.id !== target.handoff.child_id) throw new Error("Linked run identity did not match")
+      setOutputs((items) => items[target.name]?.id === target.id ? { ...items, [target.name]: child } : items)
+    } catch (error) { fail(`Linked launch is unavailable; do not retry automatically. ${error instanceof Error ? error.message : String(error)}`) }
+  }
+
+  async function pauseHandoff(target: Output) {
+    try {
+      const handoff = await api<Handoff>(`/runs/${target.id}/handoff/pause`, {})
+      setOutputs((items) => items[target.name]?.id === target.id ? { ...items, [target.name]: { ...items[target.name], handoff } } : items)
+      setNotice(handoff.child_id ? `Implementation already started (${handoff.child_id}). Load the linked Integrator to stop it.` : "Automatic handoff paused. No feedback or editor text was sent.")
+    } catch (error) { fail(error) }
   }
 
   async function approveRun() {
@@ -1054,13 +1095,14 @@ function App() {
               {computeruse?.run && <><p aria-live="polite">Local callback / {computeruse.run.name} / {computeruse.run.status}</p>{computeruse.run.status === "running" && <button onClick={() => void stopComputeruse()}>Stop computeruse</button>}{computeruse.run.truncated && <p>Older callback output was truncated.</p>}<pre aria-label="Computeruse output"><LogOutput value={computeruse.run.output} /></pre></>}
             </section>}
             {!sharing && fileOutput?.recoverable && <p className="hint">Save &amp; run queues the saved editor snapshot until this build finishes successfully. Save and autosave never schedule execution.</p>}
-            {!sharing && execution && <p className="hint">New runs start with Builder. Review its report, revise as needed, then explicitly Approve &amp; implement to start a fresh Integrator. Saving or sending feedback is not approval.</p>}
+            {!sharing && tab && <LaunchMode mode={handoffMode} disabled={busy || !execution} onChange={(mode) => setHandoffModes((items) => ({ ...items, [active]: mode }))} />}
             {(!!queuedBuilds?.length || !!queueError) && <section className="build-feedback chat-composer" aria-label="Saved build queue">
               <strong>Saved build queue</strong>
               <span>Snapshots are stored on the server and survive closing this page. One per parent run. Later saves do not change them.</span>
               {queueError && <p>{queueError}</p>}
               {queuedBuilds?.map((item) => <div key={item.parent_id}>
                 <strong>{item.name}</strong>
+                <p>Captured mode: {item.handoff_mode === "adaptive" ? "Auto when safe" : "Review plan first"}</p>
                 <p style={{ overflowWrap: "anywhere" }}>Revision <code>{item.revision.slice(0, 12)}</code> / {item.status}{item.reason ? `: ${item.reason}` : item.status === "waiting" ? ": waiting for successful finalization and no conflicting runs" : ""}</p>
                 {item.id && <p style={{ overflowWrap: "anywhere" }}>Build: <code>{item.id}</code></p>}
                 <button disabled={busy} onClick={() => void removeQueuedBuild(item)}>{item.status === "waiting" ? "Cancel queued build" : "Dismiss queued build"} for {item.name}</button>
@@ -1114,13 +1156,8 @@ function App() {
             </div>}
             {!historical && outputView === "file" && output?.continuable && <BuildProgress key={output.id} output={output} />}
             {output && <RunReport output={output} />}
-            {!historical && outputView === "file" && output?.stage === "builder" && <section className="build-feedback chat-composer" aria-label="Builder approval">
-              <strong>Review before implementation</strong>
-              <span id="builder-approval-help">{approvalBlocker ?? "Review the validated Builder report above. A fresh integrator starts only after explicit approval."}</span>
-              {approvalBlocker && <span>Harness: {output.status}{output.recoverable ? " (completion not confirmed)" : ""}.</span>}
-              <button className="primary" disabled={!canApprove} aria-describedby="builder-approval-help" onClick={() => void approveRun()}>Approve &amp; implement</button>
-              {approvalBlocker && <button disabled={busy || !!loadingOutput || !execution} onClick={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }}>Refresh approval status</button>}
-            </section>}
+            {outputView === "file" && output && <HandoffStatus handoff={output.handoff} disabled={busy || !execution} readOnly={!!historical} onPause={() => void pauseHandoff(output)} onChild={() => void loadHandoffChild(output)} />}
+            {!historical && outputView === "file" && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={() => void approveRun()} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}
             <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (outputView === "optimization" ? "No Performance output loaded. Select Recover latest Performance to retry recovery. To run Gemma RL (built) through its own fresh builder session, click Performance and enter a project folder relative to the remote workspace or an absolute remote path. No editor tab is needed. Optional editor content is builder instructions, not necessarily JSON, and is sent without saving locally. No automatic rebuild, model or dataset download, or data fabrication. Performance runs and cancellation are independent of spec runs." : execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>

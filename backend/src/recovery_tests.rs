@@ -711,6 +711,7 @@ async fn concurrent_admission_rechecks_file_capacity_and_repository_exclusion() 
         }
         let build = |name: &str| {
             RunInput::Build(Run {
+                handoff_mode: handoff::Mode::Manual,
                 name: name.into(),
                 revision: read(root.path(), name).ok().unwrap().revision,
             })

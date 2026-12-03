@@ -120,6 +120,7 @@ pub(super) async fn report(
                 stage: None,
                 report: None,
                 approvable: false,
+                handoff: None,
             });
             result.warnings.push("Local workspace .out snapshot; not associated with a verified remote session or terminal status.".into());
         }

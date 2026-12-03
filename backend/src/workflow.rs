@@ -39,12 +39,20 @@ pub(super) fn report(job: &Job) -> Option<String> {
 // Callers hold app.files before app.jobs, so document and queue checks agree
 // with admission. Approval retains both locks through child registration.
 pub(super) fn approvable(app: &App, job: &Job) -> Result<bool> {
+    Ok(ready(app, job)? && !handoff::needs_input(job))
+}
+
+// Shared durable readiness; semantic input blockers are applied separately so
+// the adaptive decision can explain needs_input rather than merely stale admission.
+pub(super) fn ready(app: &App, job: &Job) -> Result<bool> {
     if app.performance
         || job.stage.as_deref() != Some("builder")
         || job.attached
         || job.recover
         || job.persistence_error.is_some()
         || job.dirty
+        || !handoff::available(app, job)?
+        || queued_builds::stopped(app, &job.id)?
         || validate(job).is_err()
         || report(job).is_none()
         || app
@@ -64,6 +72,12 @@ pub(super) fn approvable(app: &App, job: &Job) -> Result<bool> {
 }
 
 pub(super) fn require_approval(app: &App, job: &Job) -> Result<()> {
+    if handoff::needs_input(job) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Builder needs input; revise it with the missing answer before implementation".into(),
+        ));
+    }
     if !approvable(app, job)? {
         return Err(Error(StatusCode::CONFLICT,
             "Only the latest successful builder with a durable validated report on this remote, an unchanged saved spec, and no pending queued build can be approved; active, legacy, stale, or already approved runs cannot be approved".into()));

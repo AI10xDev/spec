@@ -14,6 +14,8 @@ enum Status {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Item {
     parent_id: String,
+    #[serde(default)]
+    handoff_mode: handoff::Mode,
     name: String,
     revision: String,
     status: Status,
@@ -81,7 +83,7 @@ fn persist(app: &App, items: &[Saved]) -> Result<()> {
     recovery::atomic(&recovery::directory(app, true)?, "queued-builds", &data)
 }
 
-fn stopped(app: &App, id: &str) -> Result<bool> {
+pub(super) fn stopped(app: &App, id: &str) -> Result<bool> {
     recovery::valid_id(id)?;
     match recovery::directory(app, false)
         .and_then(|dir| recovery::bytes(&dir, &format!("stop-{id}"), 1))
@@ -138,7 +140,10 @@ pub(super) async fn enqueue(
     let _files = app.files.lock().unwrap();
     let mut items = load(&app)?;
     if let Some(saved) = items.iter().find(|saved| saved.item.parent_id == id) {
-        if saved.item.name == input.name && saved.item.revision == input.revision {
+        if saved.item.name == input.name
+            && saved.item.revision == input.revision
+            && saved.item.handoff_mode == input.handoff_mode
+        {
             return view(&app, saved).map(Json);
         }
         return Err(Error(
@@ -179,7 +184,9 @@ pub(super) async fn enqueue(
     if document.content.trim().is_empty() || document.content.len() > MAX_BUILD_SPEC {
         return Err(invalid("Queued specs must be nonempty and at most 120 KiB"));
     }
+    handoff::revoke(&app, &id, "replacement_queued")?;
     let item = Item {
+        handoff_mode: input.handoff_mode,
         parent_id: id,
         name: document.name,
         revision: document.revision,
@@ -232,7 +239,17 @@ pub(super) fn stop(app: &App, id: &str) -> Result<()> {
         }
         Ok(())
     })();
-    marker.and(queue)
+    let adaptive = handoff::revoke(app, id, "stop_requested");
+    marker.and(queue).and(adaptive)
+}
+
+pub(super) fn mode(app: &App, id: &str) -> Result<handoff::Mode> {
+    let _files = app.files.lock().unwrap();
+    load(app)?
+        .into_iter()
+        .find(|s| s.item.parent_id == id)
+        .map(|s| s.item.handoff_mode)
+        .ok_or_else(|| invalid("Queue disappeared"))
 }
 
 // Called under the parent's run gate and admission gate. A None result means
@@ -330,6 +347,9 @@ pub(super) async fn dispatch(app: &App) -> Result<()> {
 pub(super) fn spawn(app: App) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            if let Err(error) = handoff::dispatch(&app).await {
+                eprintln!("Adaptive handoff: {}", error.1);
+            }
             if let Err(error) = dispatch(&app).await {
                 eprintln!("Queued builds: {}", error.1);
             }

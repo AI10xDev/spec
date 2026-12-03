@@ -8,11 +8,19 @@ You do not need a formal requirements document.
 Start with a small task such as fixing a form, adding a filter, or improving a
 README. Spec helps organize that work; you still review and test the changes.
 
-In the current staged workflow, **Save & run** starts a Builder to explore, plan,
-edit preliminary unit/smoke tests and run experiments, not implement end-to-end.
-Review its report, then explicitly **Approve & implement** to start a fresh
-Integrator for end-to-end work. Feedback revises the same stage; saving and queues
-never grant approval. See [staged builds](docs/SUPERVISED_BUILDS.md).
+Choose **Auto when safe** (the visible default for new editor launches) or
+**Review plan first**, then **Save & run**. A Builder explores and assesses the
+saved snapshot. Auto when safe may start one fresh Integrator for a clear,
+low-risk, reversible local change without another confirmation. Higher-risk or
+unsupported assessments require **Review & implement**; unanswered questions
+require feedback. Review plan first retains **Approve & implement**. Legacy runs
+remain manual. Typing, autosave and chat never start work; queued launches capture
+the mode you explicitly selected, not their parent's authorization.
+
+Runs can edit files, execute tools and incur ordinary model costs. Model risk
+assessment is **not a safety guarantee or sandbox**. Pause pending automatic
+handoff or stop the linked Integrator once started. See
+[staged builds](docs/SUPERVISED_BUILDS.md) for recovery and boundaries.
 
 ## Choose Your Starting Point
 

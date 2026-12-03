@@ -1,0 +1,5 @@
+.handoff-mode, .handoff-status, .builder-approval { padding: 12px 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.handoff-mode label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.handoff-mode select { max-width: 100%; min-width: 0; }
+.handoff-status p, .builder-approval p { margin: 8px 0; }
+.handoff-status button, .builder-approval button { margin: 4px 8px 4px 0; white-space: normal; }

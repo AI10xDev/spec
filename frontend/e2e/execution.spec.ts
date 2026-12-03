@@ -45,11 +45,17 @@ fs.writeFileSync(runDirectory + "/received", content)
 fs.writeFileSync(runDirectory + "/received-session", process.env.SPEC_BUILD_SESSION_ID ?? "")
 if (stage === "integrator") fs.copyFileSync(process.env.SPEC_BUILD_HANDOFF_FILE, runDirectory + "/received-handoff")
 if (!process.env.SPEC_BUILD_SESSION_ID) fs.writeFileSync(process.env.SPEC_BUILD_SESSION_FILE, "ses_" + require("node:crypto").randomUUID().replaceAll("-", "") + "\\n")
+let assessmentReport = ""
+if (stage === "builder" && content.startsWith("ADAPTIVE\\n")) {
+  const assessment = JSON.parse(instructions.split("SPEC_HANDOFF_ASSESSMENT_V1\\n")[1].split("\\n")[0])
+  Object.assign(assessment, { risk: "low", scope: ["Local greeting component inspected"], acceptance: ["Greeting visible"], checks_planned: ["Render test"], checks_observed: ["Inspected existing greeting test"], side_effects: [], reversible: true, validation_available: true, human_review_required: false })
+  assessmentReport = "\\nSPEC_HANDOFF_ASSESSMENT_V1\\n" + JSON.stringify(assessment) + "\\nEND_SPEC_HANDOFF_ASSESSMENT_V1"
+}
 process.on("exit", (code) => {
   if (code === 0) fs.writeFileSync(process.env.SPEC_BUILD_RESULT_FILE, JSON.stringify({
     version: 1,
     stage,
-    report: stage === "builder" ? "Builder plan: implement the saved requirement and verify it with a smoke test.\\n" + content : "Integrator result: exercised the approved snapshot and handoff through the local SSH fixture.\\n" + content,
+    report: stage === "builder" ? "Builder plan: implement the saved requirement and verify it with a smoke test.\\n" + content + assessmentReport : "Integrator result: exercised the approved snapshot and handoff through the local SSH fixture.\\n" + content,
   }))
 })
 fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\n")
@@ -262,6 +268,7 @@ test("enabled execution: confirmation, saved snapshot, per-file polling, complet
   const editor = page.getByRole("textbox", { name: "Edit snapshot.md" })
   await editor.fill(snapshot)
   await expect(run).toBeEnabled()
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
   const confirmation = page.waitForEvent("dialog")
   page.once("dialog", (dialog) => dialog.dismiss())
   await run.click()
@@ -341,6 +348,7 @@ test("validated builder approval starts a fresh integrator and continuation reta
   await page.getByRole("button", { name: "Create file" }).click()
   const snapshot = "COMPLETE\nAdd a greeting and verify its rendered text."
   await page.getByRole("textbox", { name: "Edit approval.md", exact: true }).fill(snapshot)
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
   const started = page.waitForResponse(response => response.url().endsWith("/api/runs") && response.request().method() === "POST")
   page.once("dialog", dialog => dialog.accept())
   await page.getByRole("button", { name: "Save & run" }).click()
@@ -411,6 +419,36 @@ test("validated builder approval starts a fresh integrator and continuation reta
   expect(await readFile(path.join(workspace, "approval.md"), "utf8")).toBe(snapshot)
   expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(`${launches}launch\nlaunch\n`)
   expect(errors).toEqual([])
+})
+
+test("adaptive browser run reaches a fresh Integrator through the real server worker without approve requests", async ({ page }) => {
+  const writes: string[] = []
+  const dialogs: string[] = []
+  page.on("request", request => { if (request.method() === "POST") writes.push(new URL(request.url()).pathname) })
+  page.on("dialog", async dialog => { dialogs.push(dialog.message()); await dialog.dismiss() })
+  await page.goto(url)
+  await page.getByRole("textbox", { name: "New filename" }).fill("adaptive.md")
+  await page.getByRole("button", { name: "Create file" }).click()
+  const snapshot = "ADAPTIVE\nMake the existing greeting visible and cover its rendered text."
+  await page.getByRole("textbox", { name: "Edit adaptive.md", exact: true }).fill(snapshot)
+  const before = await readFile(path.join(directory, "launches"), "utf8").catch(() => "")
+  const started = page.waitForResponse(response => response.url().endsWith("/api/runs") && response.request().method() === "POST")
+  await page.getByRole("button", { name: "Save & run" }).click()
+  const parent = await (await started).json() as { id: string }
+  await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toContainText(snapshot, { timeout: 15000 })
+  const ticket = JSON.parse(await readFile(path.join(workspace, ".spec-output", `handoff-${parent.id}`), "utf8"))
+  expect(ticket.authorization).toBe("adaptive")
+  const childDir = path.join(directory, "remote-project", ".spec-runs", `run-${ticket.child_id}`)
+  const parentDir = path.join(directory, "remote-project", ".spec-runs", `run-${parent.id}`)
+  expect(await readFile(path.join(childDir, "received"), "utf8")).toBe(snapshot)
+  expect(await readFile(path.join(childDir, "received-session"), "utf8")).toBe("")
+  expect(await readFile(path.join(childDir, "session-id"), "utf8")).not.toBe(await readFile(path.join(parentDir, "session-id"), "utf8"))
+  expect(await readFile(path.join(childDir, "received-handoff"), "utf8")).toBe(await readFile(path.join(parentDir, "result.json"), "utf8"))
+  await page.waitForTimeout(2300)
+  expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(before + "launch\nlaunch\n")
+  expect(writes).toEqual(["/api/runs"])
+  expect(dialogs).toEqual([])
+  await expect(page.getByRole("textbox", { name: "Edit adaptive.md", exact: true })).toHaveValue(snapshot)
 })
 
 test("enabled execution: empty specs are rejected and nonzero exits show failure", async ({ page }) => {

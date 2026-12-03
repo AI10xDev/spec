@@ -52,7 +52,7 @@ const buttonName = "Use recommended & continue"
 const savedBuild = { parent_id: running.id, name: "first.md", revision: "acknowledged-snapshot", status: "waiting" }
 const builder = { ...completed, stage: "builder" as const, approvable: true, report: "Validated builder plan\nImplement <safely> and verify end-to-end.", truncated: true }
 
-async function workspace(page: Page, output: (Output & { continuable?: boolean }) | null = completed, execution = true) {
+async function workspace(page: Page, output: (Output & { continuable?: boolean }) | null = completed, execution = true, mode: "manual" | "adaptive" = "manual") {
   const writes: { path: string; method: string; body: unknown }[] = []
   const dialogs: string[] = []
   const errors: string[] = []
@@ -82,8 +82,87 @@ async function workspace(page: Page, output: (Output & { continuable?: boolean }
   await page.getByRole("tabpanel").getByRole("button", { name: /first\.md/ }).click()
   await expect(page.getByRole("textbox", { name: "Edit first.md" })).toHaveValue("Saved first.md")
   if (output) await expect(page.getByLabel("Run output")).toHaveText(output.output)
+  if (execution && mode === "manual") await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
   return { writes, dialogs, errors }
 }
+
+for (const width of [1440, 390, 320]) {
+  test(`adaptive launch captures mode without a dialog at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const { writes, dialogs, errors } = await workspace(page, null, true, "adaptive")
+    await expect(page.getByLabel("Implementation handoff", { exact: true })).toHaveValue("adaptive")
+    await expect(page.getByText(/Risk assessment is not a safety guarantee/)).toBeVisible()
+    await page.waitForTimeout(600)
+    expect(writes).toEqual([])
+    await page.route("**/api/files/first.md", route => route.fulfill({ json: { name: "first.md", content: "Saved first.md", revision: "saved-revision" } }))
+    await page.route("**/api/runs", route => route.fulfill({ json: { id: "adaptive-builder" } }))
+    await page.route("**/api/runs/adaptive-builder", route => route.fulfill({ json: { ...builder, id: "adaptive-builder", handoff: { mode: "adaptive", status: "awaiting_review", reason: "risk_requires_review", child_id: null, authorization: null } } }))
+    await page.getByRole("textbox", { name: "Edit first.md" }).press("Control+Enter")
+    await expect(page.getByRole("button", { name: "Review & implement", exact: true })).toBeVisible()
+    expect(writes).toEqual([
+      { path: "/api/files/first.md", method: "PUT", body: { content: "Saved first.md", revision: "revision-1" } },
+      { path: "/api/runs", method: "POST", body: { name: "first.md", revision: "saved-revision", handoff_mode: "adaptive" } },
+    ])
+    expect(dialogs).toEqual([])
+    await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+    await expect(page.getByLabel("Implementation handoff status")).toContainText("Auto when safe")
+    await page.getByRole("tabpanel").getByRole("button", { name: /second\.md/ }).click()
+    await expect(page.getByLabel("Implementation handoff", { exact: true })).toHaveValue("adaptive")
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+}
+
+test("adaptive background handoff follows the child without browser approval or editor replacement", async ({ page }) => {
+  let current = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null as string | null, authorization: null as "adaptive" | null } }
+  const { writes, dialogs, errors } = await workspace(page, current, true, "adaptive")
+  await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: current }))
+  await page.route("**/api/runs/automatic-child", route => route.fulfill({ json: { ...completed, id: "automatic-child", stage: "integrator", report: "Implemented and tested", output: "Automatic child logs" } }))
+  await page.getByRole("tabpanel").getByRole("button", { name: /second\.md/ }).click()
+  current = { ...current, handoff: { ...current.handoff, status: "started", child_id: "automatic-child", authorization: "adaptive" } }
+  await page.waitForTimeout(3200)
+  await expect(page.getByRole("textbox", { name: "Edit second.md" })).toHaveValue("Saved second.md")
+  await expect(page.getByLabel("Run output")).toHaveText(second.output)
+  await page.getByRole("navigation", { name: "Editor tabs" }).getByRole("button", { name: /^first\.md/ }).click()
+  await expect(page.getByLabel("Run output")).toHaveText("Automatic child logs")
+  await expect(page.getByRole("textbox", { name: "Edit first.md" })).toHaveValue("Saved first.md")
+  expect(writes).toEqual([]); expect(dialogs).toEqual([]); expect(errors).toEqual([])
+})
+
+for (const outcome of ["paused", "failed", "started"]) {
+  test(`adaptive pause reports ${outcome} honestly`, async ({ page }) => {
+    const current = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null, authorization: null } }
+    const { writes } = await workspace(page, current, true, "adaptive")
+    await page.route("**/api/runs/prior-harness/handoff/pause", route => route.fulfill(outcome === "failed" ? { status: 500, json: { error: "Pause storage unavailable" } } : { json: { ...current.handoff, status: outcome, reason: outcome === "paused" ? "paused_by_user" : "durable_launch_claim", child_id: outcome === "started" ? "child" : null } }))
+    await page.getByRole("button", { name: "Pause automatic handoff", exact: true }).click()
+    if (outcome === "failed") { await expect(page.getByRole("alert")).toContainText("Pause storage unavailable"); await expect(page.getByRole("status")).not.toContainText("paused") }
+    else if (outcome === "started") await expect(page.getByRole("status")).toContainText("already started")
+    else await expect(page.getByRole("status")).toContainText("Automatic handoff paused")
+    expect(writes).toEqual([{ path: "/api/runs/prior-harness/handoff/pause", method: "POST", body: {} }])
+  })
+}
+
+test("adaptive decision polling preserves a newer terminal disk-log snapshot", async ({ page }) => {
+  const current = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null, authorization: null } }
+  await workspace(page, current, true, "adaptive")
+  await page.route("**/api/files/first.md/run/log", route => route.fulfill({ json: { ...current, output: "Newer terminal disk evidence" } }))
+  await page.getByRole("button", { name: "Load nohup output", exact: true }).click()
+  await expect(page.getByLabel("Run output")).toHaveText("Newer terminal disk evidence")
+  await page.waitForTimeout(3000)
+  await expect(page.getByLabel("Run output")).toHaveText("Newer terminal disk evidence")
+})
+
+test("adaptive needs-input cannot approve and failed pause never sends feedback", async ({ page }) => {
+  const current = { ...builder, handoff: { mode: "adaptive" as const, status: "needs_input", reason: "unanswered_input", child_id: null, authorization: null } }
+  const { writes } = await workspace(page, current, true, "adaptive")
+  await expect(page.getByRole("button", { name: "Review & implement", exact: true })).toBeDisabled()
+  await expect(page.getByLabel("Implementation handoff status")).toContainText("exact question")
+  await page.route("**/api/runs/prior-harness/handoff/pause", route => route.fulfill({ status: 500, json: { error: "Pause not acknowledged" } }))
+  await page.getByLabel("Feedback to build session").fill("Choose A")
+  await page.getByRole("button", { name: "Send & revise builder", exact: true }).click()
+  await expect(page.getByRole("alert")).toContainText("Pause not acknowledged")
+  expect(writes).toEqual([{ path: "/api/runs/prior-harness/handoff/pause", method: "POST", body: {} }])
+})
 
 for (const width of [1440, 390]) {
   test(`staged approval requires confirmation and starts a fresh integrator at ${width}px`, async ({ page }) => {
@@ -227,7 +306,7 @@ test("staged local edits stay unapprovable after autosave until a new builder us
   release()
   await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText("Plan for edited spec")
   await expect(approve).toBeEnabled()
-  expect(writes.filter(write => write.path.startsWith("/api/runs"))).toEqual([{ path: "/api/runs", method: "POST", body: { name: "first.md", revision: "revision-2" } }])
+  expect(writes.filter(write => write.path.startsWith("/api/runs"))).toEqual([{ path: "/api/runs", method: "POST", body: { name: "first.md", revision: "revision-2", handoff_mode: "manual" } }])
   expect(errors).toEqual([])
 })
 
@@ -412,7 +491,7 @@ test("staged saved editor queue blocks approval and its new builder still needs 
   await page.getByRole("button", { name: "Refresh saved build queue", exact: true }).click()
   await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(child.report)
   await expect(approve).toBeEnabled()
-  expect(writes.filter(write => write.method === "POST")).toEqual([{ path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision } }])
+  expect(writes.filter(write => write.method === "POST")).toEqual([{ path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision, handoff_mode: "manual" } }])
   expect(dialogs).toHaveLength(1)
   expect(dialogs[0]).toContain("fresh builder run")
 })
@@ -1456,9 +1535,9 @@ test("Save & run hotkey shares confirmation and guards with the button", async (
   await editor.press("Meta+Enter")
   expect(writes).toEqual([
     { path: "/api/files/first.md", method: "PUT", body: { content: "Snapshot from shortcut", revision: "revision-1" } },
-    { path: "/api/runs", method: "POST", body: { name: "first.md", revision: "saved-shortcut" } },
+    { path: "/api/runs", method: "POST", body: { name: "first.md", revision: "saved-shortcut", handoff_mode: "manual" } },
     { path: "/api/files/first.md", method: "PUT", body: { content: "Snapshot from shortcut", revision: "saved-shortcut" } },
-    { path: "/api/runs/shortcut-harness/queued-build", method: "POST", body: { name: "first.md", revision: "saved-shortcut" } },
+    { path: "/api/runs/shortcut-harness/queued-build", method: "POST", body: { name: "first.md", revision: "saved-shortcut", handoff_mode: "manual" } },
   ])
 })
 
@@ -1570,7 +1649,7 @@ test.describe("saved editor queue", () => {
     expect(dialogs).toHaveLength(1)
     expect(writes).toEqual([
       { path: "/api/files/first.md", method: "PUT", body: { content: "Snapshot approved for execution", revision: "revision-1" } },
-      { path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision } },
+      { path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision, handoff_mode: "manual" } },
     ])
     expect(errors).toEqual([])
   })
@@ -1654,7 +1733,7 @@ test.describe("saved editor queue", () => {
     await expect(page.getByLabel("Run output")).toHaveText(running.output)
     expect(writes).toEqual([
       { path: "/api/files/first.md", method: "PUT", body: { content: "Saved first.md", revision: "revision-1" } },
-      { path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision } },
+      { path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision, handoff_mode: "manual" } },
       { path: "/api/runs/prior-harness/queued-build", method: "DELETE", body: {} },
     ])
     expect(dialogs).toEqual([])
@@ -1679,7 +1758,7 @@ test.describe("saved editor queue", () => {
       await expect(page.getByRole("region", { name: "Saved build queue" })).toBeHidden()
       expect(writes).toEqual([
         { path: "/api/files/first.md", method: "PUT", body: { content: "Snapshot with failed request", revision: "revision-1" } },
-        ...(failure === "enqueue" ? [{ path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision } }] : []),
+        ...(failure === "enqueue" ? [{ path: "/api/runs/prior-harness/queued-build", method: "POST", body: { name: "first.md", revision: savedBuild.revision, handoff_mode: "manual" } }] : []),
       ])
     })
   }

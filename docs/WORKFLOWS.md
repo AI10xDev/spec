@@ -6,9 +6,12 @@ release gate. A green CLI exit, full progress bar, or confident agent summary
 does not establish correctness.
 
 Ordinary builds use two stages: Builder exploration/planning, then a fresh
-Integrator only after explicit **Approve & implement**. Builder is not read-only:
-preliminary unit/smoke-test edits and experiments are allowed, but end-to-end
-implementation must wait for approval. See [staged builds](SUPERVISED_BUILDS.md)
+Integrator after either an eligible **Auto when safe** assessment or explicit
+**Approve & implement** in **Review plan first** mode. The mode is visible before
+Save & run; automatic mode avoids a redundant confirmation, not the assessment
+or fresh-session boundary. Builder is not read-only: preliminary unit/smoke-test
+edits and experiments are allowed, but it never implements end-to-end itself.
+Risk classification is a model judgment, not a sandbox or correctness guarantee. See [staged builds](SUPERVISED_BUILDS.md)
 for the execution-host setup, model requirements and policy boundaries.
 
 ## Write An Executable Spec
@@ -77,13 +80,13 @@ logs are evidence, not authoritative implementation state.
 | Goal | Action and effect |
 | --- | --- |
 | Preserve the current spec | **Save** or Ctrl/Cmd+S; active edited sheets also autosave. No build starts. |
-| Explore newly written requirements | **Save & run** or Ctrl/Cmd+Enter; confirms, saves, and uploads a new immutable snapshot for a Builder. |
+| Explore newly written requirements | Choose **Auto when safe** or **Review plan first**, then **Save & run** or Ctrl/Cmd+Enter; saves/uploads an immutable Builder snapshot. Auto may implement eligible work without another dialog; manual confirms first. |
 | Ask a read-only question | **Session chat**; separate AI conversation with spec/output context, no tools, not the build engine session. |
 | Revise a successful Builder's plan | **Send & revise builder** or **Use recommended & revise builder**; resumes that Builder session, never approves integration. |
 | Authorize end-to-end implementation | **Approve & implement**; submits `POST /api/runs/{id}/approve` with `{}` for the latest successful Builder's validated report and starts a fresh Integrator. |
 | Give a successful Integrator a next action | **Send & continue** or **Use recommended & continue**; resumes that Integrator within approved scope, not editor changes. |
 | Schedule same-stage feedback while a build runs | **Queue follow-up**; waits for confirmed success, never approves integration. Keep the browser page open for delivery. |
-| Queue revised editor requirements | **Save & run** during an eligible active build; persists a fixed snapshot for a fresh Builder after confirmed success, never autoapproves it. |
+| Queue revised editor requirements | **Save & run** during an eligible active build; persists a fixed snapshot and explicitly selected handoff mode for a fresh Builder after confirmed success. Legacy queue entries remain manual. |
 | Inspect a disconnected run | **Load nohup output** or **Active runs**; reads status/output, does not relaunch. |
 | Create focused commits | **Save repo changes**, when available; explicitly confirms an agent-driven commit workflow, not a push or deployment. |
 
@@ -92,8 +95,9 @@ per run lives only in browser memory; it is not live stdin and cannot immediatel
 steer a running agent. Failure, cancellation, replacement, or ambiguous delivery
 can pause it. Review the run before resubmitting to avoid duplicate work.
 The saved-editor queue is separate: it survives browser/server restarts and later
-autosaves do not change its snapshot. Neither queue can transition a Builder to
-Integrator.
+autosaves do not change its snapshot. Only a queue entry explicitly submitted as
+adaptive can authorize its own later eligible handoff. Sending Builder feedback
+pauses adaptive handoff before delivery; a revised Builder requires manual review.
 
 Continuation requires the latest confirmed successful staged build, a durable
 validated report, captured engine session metadata, and the same remote
@@ -129,8 +133,11 @@ lists guide the models, not enforce a sandbox or a model-mediated approval gate.
    or answer reported questions with same-stage feedback as needed. The task bar
    counts the executing actor's todos, not verified requirements; optional Sol
    advice does not affect that percentage. Keep-alives mean process liveness.
-4. Explicitly **Approve & implement** the latest successful Builder report to
-   start a fresh Integrator. Saving, feedback and queued work are not approval.
+4. In Auto when safe, an eligible report starts one fresh Integrator automatically.
+   Higher-risk/unsupported cases offer **Review & implement**; missing input needs
+   an answer and revised Builder. In Review plan first, explicitly **Approve &
+   implement**. Pause pending automation or stop the linked Integrator once started.
+   Drafts alone cannot stop server work; saved changes revoke pending handoff.
 5. Inspect the Integrator report and actual remote diff, and run the project's
    tests. For UI changes, check desktop/mobile layouts and key failure states.
 6. Ask a focused Integrator follow-up for a missing test or repair. Once verified,

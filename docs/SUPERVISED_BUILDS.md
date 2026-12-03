@@ -4,7 +4,77 @@ This describes the current staged implementation, not proof that an execution
 host or an older tagged Spec release has been upgraded. Repository-save, Optimize
 and Performance retain their separate behavior.
 
-## Builder, Approval, Integrator
+## Adaptive Handoff
+
+The editor visibly defaults new launch intents to **Auto when safe**. **Save & run**
+(or Ctrl/Cmd+Enter) saves and explicitly authorizes assessment plus one eligible
+Builder-to-Integrator transition without a second confirmation. **Review plan
+first** keeps the manual confirmation flow below. API requests omitting
+`handoff_mode` and legacy records default to `manual`; no stored preference,
+`SPEC_BUILD_AUTO`, prose or GET request creates automatic intent. Queued editor
+launches capture their own `manual | adaptive` mode with the submitted revision.
+
+The backend, not a browser effect, consumes the intent. Eligibility requires the
+existing durable successful Builder admission checks plus a strict assessment in
+the final validated report. The version-1 outer runner envelope is unchanged.
+The application adapter asks the Builder for exactly one standalone
+`SPEC_HANDOFF_ASSESSMENT_V1` / single-line JSON /
+`END_SPEC_HANDOFF_ASSESSMENT_V1` section outside code fences. Only that private
+validated final report is parsed, never a log tail, spec, memory report or Sol
+advice. The parser rejects extra/duplicate fields, duplicate or quoted/fenced
+markers, partial sections, unknown enums/versions, NUL, oversized evidence and
+run/snapshot mismatches. JSON is capped at 16 KiB; evidence lists at 32 strings
+of 2048 bytes. Assessment version and policy are both 1. Workspace must match
+the execution directory. The full report digest is pinned on decision.
+
+A clear abstract behavior-level spec can qualify: repository inspection may
+resolve routine implementation choices. Required evidence covers workspace,
+bounded scope, observable acceptance, planned checks, observed inspection/checks,
+defaults with reasons, reversibility and validation availability. Unknown or
+contradictory dimensions fall back to review. Genuine missing input has a
+`needs_input` decision and cannot be bypassed by manual approval; revise the
+Builder with the answer. Plan-only/read-only/ask-first instructions require review.
+Publication, deployment, infrastructure, destructive data operations, migrations,
+credentials/auth/permission changes, private data transfer, substantial toolchain
+changes and additional paid workloads are excluded from low-risk eligibility.
+This includes changes to the approval system itself. There is no automatic
+release/push or recursive follow-up loop.
+
+**The semantic risk assessment is an unverified Astra judgment, not enforceable
+containment.** Deterministic code checks schema, binding, admission and claims;
+it cannot prove that model statements are true or that implementation is safe.
+Tools retain host-user authority. Normal model inference costs are disclosed on
+the explicit run action. Real-model classification quality and live installed
+runner behavior have not been established by mocked acceptance tests.
+
+### Pause, revocation and crash recovery
+
+Private `.spec-output/handoff-<builder-id>` records hold immutable requested mode,
+snapshot/report digests, decision/reason, revocation, authorization source and one
+reserved child ID. Records use the existing owned 0700 directory, 0600 regular
+files, no-link checks and atomic fsynced writes. Manual and automatic admission
+share the admission/files/jobs serialization; the durable claim and child record
+precede launch. No network I/O occurs under files/jobs locks.
+
+**Pause automatic handoff** calls authenticated
+`POST /api/runs/{id}/handoff/pause` with `{}`. Pause and Stop durably revoke pending
+intent before remote cancellation I/O. If the claim already won, the response
+identifies the child; it does not pretend to prevent that launch. Load and stop
+that Integrator. Saved content changes and replacement queues revoke pending
+intent even if old text is later restored or the replacement is dismissed.
+Unsent drafts/feedback cannot revoke server work, particularly offline. Sending
+Builder feedback pauses first; the revised Builder defaults to manual review.
+
+The independently running worker recovers existing intent across restart. GETs
+never authorize or dispatch work. At-most-once dispatch can mean **no launch**
+after a crash: a reserved child absent from storage is `unknown`, with no blind
+retry. Inspect/recover the same child ID and remote artifacts before explicitly
+starting a new workflow. A registered child's failed/unknown status must also be
+inspected; `started` means registered, not implemented or tested. A proven local
+SSH spawn failure permits an explicit *manual* retry; adaptive claims never retry.
+Storage errors fail closed. Tool grants and runtime question handling are unchanged.
+
+## Builder, Manual Approval, Integrator
 
 1. **Save & run** uploads an immutable saved spec and starts a **Builder** sweep.
    It explores and plans, may edit preliminary unit/smoke tests and run
@@ -25,8 +95,9 @@ and Performance retain their separate behavior.
    Integrator session; every follow-up retains the original approved handoff as
    context, not new permissions or approval for unrelated scope.
 
-Saving, editing, feedback, recommended-choice continuations and queues **never
-autoapprove integration**. Browser-memory queued feedback resumes the same stage
+Saving, editing, feedback and recommended-choice continuations **never create
+integration authorization**. An explicitly adaptive saved-editor queue entry
+may authorize its own assessed handoff; it never inherits its parent's approval. Browser-memory queued feedback resumes the same stage
 after confirmed success and needs the page open. Persisted queued editor snapshots
 start fresh Builders after confirmed success and survive browser/server restarts.
 The backend rejects changed/missing saved specs and pending (waiting) saved-build

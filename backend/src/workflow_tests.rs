@@ -1,4 +1,6 @@
 use super::*;
+#[path = "adaptive_workflow_tests.rs"]
+mod adaptive_workflow_tests;
 use serde_json::{Value, json as body};
 
 fn fixture(root: &FsPath) -> App {
@@ -23,9 +25,18 @@ printf 'This log is not the handoff.\n'
 if [[ -f "$HOME/wait" ]]; then touch "$HOME/entered"; while [[ ! -f "$HOME/release" ]]; do sleep 0.02; done; fi
 if [[ -f "$HOME/missing-result" ]]; then exit 0; fi
 python3 - "$SPEC_BUILD_RESULT_FILE" "$SPEC_BUILD_STAGE" "$1" <<'PY'
-import json, sys
+import json, sys, os
+report = 'Validated report: ' + open(sys.argv[3]).read()
+if sys.argv[2] == 'builder' and os.path.exists(os.path.join(os.environ['HOME'], 'adaptive-fixture')):
+    instructions = open(os.environ['SPEC_BUILD_INSTRUCTIONS_FILE']).read()
+    open(os.path.join(os.path.dirname(sys.argv[1]), 'instructions'), 'w').write(instructions)
+    assessment = json.loads(instructions.split('SPEC_HANDOFF_ASSESSMENT_V1\n')[1].split('\n')[0])
+    assessment.update(risk='low', scope=['Inspected local label implementation'], acceptance=['Label matches existing behavior'], checks_planned=['Run regression tests'], checks_observed=['Existing component and tests inspected'], side_effects=[], reversible=True, validation_available=True, human_review_required=False)
+    overrides = json.load(open(os.path.join(os.environ['HOME'], 'adaptive-fixture')))
+    assessment.update(overrides)
+    report += '\nSPEC_HANDOFF_ASSESSMENT_V1\n' + json.dumps(assessment) + '\nEND_SPEC_HANDOFF_ASSESSMENT_V1'
 with open(sys.argv[1], 'w') as output:
-    json.dump({'version': 1, 'stage': sys.argv[2], 'report': 'Validated report: ' + open(sys.argv[3]).read()}, output)
+    json.dump({'version': 1, 'stage': sys.argv[2], 'report': report}, output)
 PY
 "#).unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
