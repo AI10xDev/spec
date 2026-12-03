@@ -846,7 +846,7 @@ test.describe("trailing completions", () => {
     await expect(editor).toHaveValue("Build a dash")
     await expect(page.locator(".toolbar")).toContainText("1 lines · 12 bytes")
     await expect(page.locator(".editor-input:not([inert]) .completion-mirror")).toHaveAttribute("aria-hidden", "true")
-    await editor.press("Tab")
+    await editor.press("Shift+Tab")
     await expect(editor).toBeFocused()
     await expect(editor).toHaveValue("Build a dashboard,")
     await expect(ghost).toHaveText("")
@@ -887,7 +887,7 @@ test.describe("trailing completions", () => {
     await editor.fill("Build")
     await page.clock.runFor(500)
     await expect(ghost).toHaveText(" a dashboard")
-    await editor.press("Tab")
+    await editor.press("Shift+Tab")
     await expect(editor).toHaveValue("Build a dashboard")
     await page.clock.runFor(1500)
     await expect(ghost).toHaveText("")
@@ -928,7 +928,7 @@ test.describe("trailing completions", () => {
     await editor.press("Control+s")
     await expect(page.getByRole("status")).toHaveText("Saved completion-crlf.md")
     expect(await readFile(path.join(directory, "completion-crlf.md"), "utf8")).toBe(content)
-    await editor.press("Tab")
+    await editor.press("Shift+Tab")
     await expect(editor).toHaveValue(`${normalized} a tool.`)
     await editor.press("Control+s")
     await expect(page.getByRole("region", { name: "Spec editing pane" }).getByText("Saved", { exact: true })).toBeVisible()
@@ -1063,7 +1063,7 @@ test.describe("trailing completions", () => {
     expect(requests).toBe(2)
   })
 
-  test("unconfigured completion is disabled and Tab retains normal focus navigation", async ({ page }) => {
+  test("unconfigured completion is disabled; Tab spaces and Escape then Tab navigates", async ({ page }) => {
     let requests = 0
     await page.route("**/api/config", (route) => route.fulfill({ json: { execution: false, completion: false } }))
     await page.route("**/api/completions", async (route) => {
@@ -1083,8 +1083,12 @@ test.describe("trailing completions", () => {
     expect(requests).toBe(0)
     await expect(page.locator(".editor-input:not([inert]) .completion-ghost")).toHaveText("")
     await editor.press("Tab")
+    await expect(editor).toHaveValue("Still editable  ")
+    await expect(editor).toBeFocused()
+    await editor.press("Escape")
+    await editor.press("Tab")
     await expect(page.getByRole("button", { name: "Download", exact: true })).toBeFocused()
-    await expect(editor).toHaveValue("Still editable")
+    await expect(editor).toHaveValue("Still editable  ")
   })
 
   test("mobile ghost is one clipped visual line and Accept part preserves the buffer until clicked", async ({ page }) => {
@@ -1188,6 +1192,7 @@ test.describe("trailing completions", () => {
     await expect.poll(() => prefixes.length).toBe(2)
     await expect(page.locator("#completion-help")).toHaveText("One sentence part at a time")
     await expect(ghost).toHaveText("")
+    await editor.press("Escape")
     await editor.press("Tab")
     await expect(page.getByRole("button", { name: "Download", exact: true })).toBeFocused()
     await expect(editor).toHaveValue("Retry again")
@@ -1399,7 +1404,31 @@ test.describe("session chat popup", () => {
     await expect(panel.getByRole("textbox")).toHaveCount(0)
   })
 
-  test("failed log and provider requests retain the question and retry without duplicating history", async ({ page }) => {
+  test("failed logs use disclosed file-only context without run history", async ({ page }) => {
+    const opened = page.waitForEvent("popup")
+    await page.getByRole("button", { name: "Open session chat" }).click()
+    const chat = await opened
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    await question.fill("A run-specific question")
+    await question.press("Enter")
+    await expect(question).toHaveValue("")
+    logError = true
+    await question.fill("Explain just the file")
+    await question.press("Enter")
+    await expect(question).toHaveValue("")
+    expect(requests[1].output).toBeNull()
+    expect(requests[1].messages).toEqual([{ role: "user", content: "Explain just the file" }])
+    await expect(chat.getByText(/Last answer: Session output unavailable/)).toBeVisible()
+    await expect(chat.getByRole("log").locator("article")).toHaveCount(2)
+    logError = false
+    await question.fill("Now check the run")
+    await question.press("Enter")
+    await expect(question).toHaveValue("")
+    expect(requests[2].output?.id).toBe(run.id)
+    expect(requests[2].messages).toEqual([{ role: "user", content: "Now check the run" }])
+  })
+
+  test("failed provider requests retain the question and retry without duplicating history", async ({ page }) => {
     const opened = page.waitForEvent("popup")
     await page.getByRole("button", { name: "Open session chat" }).click()
     const chat = await opened
@@ -1408,24 +1437,12 @@ test.describe("session chat popup", () => {
     await question.fill("A successful question")
     await ask.click()
     await expect(question).toHaveValue("")
-    logError = true
-    const previousReads = runReads
+    providerError = true
     await question.fill("Keep this question for retry")
     await ask.click()
     await expect(question).toBeEnabled()
     await expect(question).toHaveValue("Keep this question for retry")
     expect(logReads).toBe(2)
-    expect(requests).toHaveLength(1)
-    await expect(chat.getByRole("log").locator("article")).toHaveCount(2)
-    await expect(chat.getByRole("alert")).toHaveText("Mock log unavailable")
-    await expect.poll(() => runReads).toBeGreaterThan(previousReads)
-    await expect(chat.getByRole("alert")).toHaveText("Mock log unavailable")
-
-    logError = false
-    providerError = true
-    await ask.click()
-    await expect(question).toBeEnabled()
-    await expect(question).toHaveValue("Keep this question for retry")
     expect(requests).toHaveLength(2)
     await expect(chat.getByRole("log").locator("article")).toHaveCount(2)
     await expect(chat.getByRole("alert")).toHaveText("Mock provider unavailable")
@@ -1438,8 +1455,8 @@ test.describe("session chat popup", () => {
       { role: "user", content: "Keep this question for retry" },
     ])
     expect(requests[1].messages).toEqual(requests[2].messages)
-    expect(requests[2].output?.output).toBe("Fresh disk output 4")
-    expect(logReads).toBe(4)
+    expect(requests[2].output?.output).toBe("Fresh disk output 3")
+    expect(logReads).toBe(3)
     await expect(chat.getByRole("log").locator("article")).toHaveCount(4)
   })
 

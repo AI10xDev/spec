@@ -902,7 +902,7 @@ function App() {
     if (!tab) return
     for (const [window, name] of chatWindows.current) {
       if (window.closed) chatWindows.current.delete(window)
-      else if (name === tab.name) { window.focus(); return }
+      else if (name === tab.name) { window.focus(); window.postMessage({ type: "spec-chat-focus", name }, location.origin); return }
     }
     const url = new URL(location.pathname, location.origin)
     url.searchParams.set("chat", tab.name)
@@ -1087,7 +1087,7 @@ function App() {
               if (!optimization) void recoverOptimization()
             }}>Performance output</button><button onClick={(event) => { featureReviewOpener.current = event.currentTarget; window.focus(); setFeatureReview(true) }}>Feature review</button></div>
             {outputView === "optimization" && <div className="output-controls"><button disabled={performanceBusy} onClick={() => { void recoverOptimization(); setPerformanceRefresh((value) => value + 1) }}>Recover latest Performance</button></div>}
-            {tab && outputView === "file" && <div className="chat-launch"><button onClick={openChat}>Open session chat</button><span>{historical ? "Chat uses the associated run, not this retained log" : "Spec + current nohup output in a separate window"}</span></div>}
+            {tab && <div className="chat-launch"><button onClick={openChat} title={`Chat for ${tab.name}`}>Open session chat</button><span>Chat for {tab.name}. {historical || outputView !== "file" ? "Uses this file's associated run, not the displayed log" : "Spec + available session output in a separate window"}</span></div>}
             <div className="output-controls"><label><input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> Follow output</label>{outputView === "file" && tab?.revision && <><button disabled={!!loadingOutput || !execution} title={`Read ${tab.name}.out from the latest remote background run`} onClick={() => void recoverOutput(tab.name, true)}>{loadingOutput ? "Loading output..." : "Load nohup output"}</button><button disabled={!!loadingOutput || !!retainedView?.loading || busy || !execution} onClick={() => void browseRetained(tab.name)}>Browse retained runs</button></>}{!historical && output?.recoverable && execution && <button disabled={outputView === "optimization" && performanceBusy} onClick={() => outputView === "optimization" ? void stopPerformance() : void api(`/runs/${output.id}/cancel`, {}).catch(fail)}>Stop run</button>}{output && outputView === "file" && <button disabled={!canContinue} title="Submits the recommended choice to the same stage and session, never approval to start integration. Automatic tool approval can modify files, execute tools, access the network, and incur provider costs. Does not save or upload editor changes." onClick={() => void continueRun()}>{output.stage === "builder" ? "Use recommended & revise builder" : "Use recommended & continue"}</button>}</div>
             <OutputDownload output={output} />
             {!!Object.keys(queuedFeedback).length && <section className="build-feedback chat-composer" aria-label="Queued follow-ups">
@@ -1145,7 +1145,7 @@ function App() {
             <footer className="output-footer">{output && <span>Harness: {output.status}{output.recoverable ? " (completion not confirmed)" : ""}. CLI success alone does not verify saved changes.<br /></span>}Available output only. No hidden model reasoning is requested.</footer>
           </section>}</OutputWindow>
         </div>
-        <div className="statusbar"><span role="status">{notice || "Ready"}</span><span id="editor-shortcuts">/ toggle completed (outside fenced code); Alt+/ type /</span><span>Autosave after 500 ms in focused window · Ctrl/Cmd+S save · Ctrl/Cmd+Enter save &amp; run · 2 MiB file limit</span></div>
+        <div className="statusbar"><span role="status">{notice || "Ready"}</span><span id="editor-shortcuts">Tab: spaces · Shift+Enter: auto-indent · Shift+Tab: accept ghost or focus backward · Escape then Tab: focus forward · / toggle completed (outside fenced code); Alt+/ type /</span><span>Autosave after 500 ms in focused window · Ctrl/Cmd+S save · Ctrl/Cmd+Enter save &amp; run · 2 MiB file limit</span></div>
       </main>
     </div>
   </div>

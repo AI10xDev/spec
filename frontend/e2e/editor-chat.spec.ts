@@ -1,0 +1,409 @@
+import { test, expect, type BrowserContext, type Page } from "@playwright/test"
+import { createServer, type ViteDevServer } from "vite"
+
+// Mocked APIs exercise the real frontend without Rust, provider calls or builds.
+// Promoted from planning/editor-chat.spec.ts; planning evidence is kept unchanged.
+let server: ViteDevServer
+let url: string
+const name = "ux-probe.md"
+
+test.beforeAll(async () => {
+  server = await createServer({ server: { host: "127.0.0.1", port: 0 } })
+  await server.listen()
+  url = server.resolvedUrls!.local[0]
+})
+test.afterAll(async () => { await server?.close() })
+
+async function fixture(context: BrowserContext, page: Page, options: { execution?: boolean; chat?: boolean; completion?: boolean; logError?: boolean; empty?: boolean } = {}) {
+  const state = { content: "  Build a tool", requests: [] as Record<string, unknown>[], logs: 0, fileWrites: 0, unexpected: [] as string[] }
+  await context.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const method = route.request().method()
+    if (path === "/api/config") return route.fulfill({ json: { execution: options.execution ?? false, chat: options.chat ?? true, completion: options.completion ?? false, realtime: false, azureRealtime: false } })
+    if (path === "/api/files") return route.fulfill({ json: options.empty ? [] : [{ name, bytes: 14, modified: 1 }] })
+    if (path === `/api/files/${name}`) {
+      if (method === "PUT") { state.fileWrites++; state.content = route.request().postDataJSON().content }
+      return route.fulfill({ json: { name, content: state.content, revision: "fixture-revision" } })
+    }
+    if (path === `/api/files/${name}/run/log`) {
+      state.logs++
+      return options.logError
+        ? route.fulfill({ status: 503, json: { error: "Mock log unavailable" } })
+        : route.fulfill({ json: null })
+    }
+    if (path === `/api/files/${name}/run` || path === "/api/performance") return route.fulfill({ json: null })
+    if (path === "/api/performance/runs" || path === "/api/queued-builds") return route.fulfill({ json: [] })
+    if (path === "/api/repository") return route.fulfill({ json: { connected: false, dirty: false, directory: null, model: "fixture" } })
+    if (path === "/api/completions") return route.fulfill({ json: { suffix: " next" } })
+    if (path === "/api/chat") {
+      expect(method).toBe("POST")
+      expect(route.request().headers().authorization).toBe("Bearer builder-probe-not-a-secret")
+      state.requests.push(route.request().postDataJSON())
+      return route.fulfill({ json: { answer: "Mock assistant answer", contextTruncated: false } })
+    }
+    // Never proxy unexpected API requests to a backend or start real work.
+    state.unexpected.push(`${method} ${path}`)
+    return route.fulfill({ status: 400, json: { error: `Unexpected mock route: ${method} ${path}` } })
+  })
+  await page.goto(`${url}#token=builder-probe-not-a-secret`)
+  await expect(page.getByRole("button", { name: "Create file" })).toBeVisible()
+  if (!options.empty) {
+    await page.getByRole("tabpanel").getByRole("button", { name: new RegExp(name) }).click()
+    await expect(page.getByRole("textbox", { name: `Edit ${name}` })).toHaveValue(state.content)
+  }
+  return state
+}
+
+async function openChat(page: Page) {
+  const popup = page.waitForEvent("popup")
+  await page.getByRole("button", { name: "Open session chat", exact: true }).click()
+  const chat = await popup
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeVisible()
+  return chat
+}
+
+test("Tab inserts two-column soft spacing without leaving the spec editor", async ({ page, context }) => {
+  await fixture(context, page)
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.fill("Task")
+  await editor.press("Home")
+  await editor.press("Tab")
+  await expect(editor).toHaveValue("  Task")
+  await expect(editor).toBeFocused()
+})
+
+test("Shift+Enter copies indentation in a single undoable edit", async ({ page, context }) => {
+  await fixture(context, page)
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.press("Control+End")
+  await editor.press("Shift+Enter")
+  await expect(editor).toHaveValue("  Build a tool\n  ")
+  await expect(editor).toBeFocused()
+  await editor.press("Control+z")
+  await expect(editor).toHaveValue("  Build a tool")
+  await editor.press("Control+Shift+z")
+  await expect(editor).toHaveValue("  Build a tool\n  ")
+})
+
+test("preserve: session chat is not launched without a selected file", async ({ page, context }) => {
+  const state = await fixture(context, page, { empty: true })
+  await expect(page.getByRole("button", { name: "Open session chat", exact: true })).toHaveCount(0)
+  expect(context.pages()).toHaveLength(1)
+  expect(state.requests).toHaveLength(0)
+  expect(state.unexpected).toEqual([])
+})
+
+for (const execution of [false, true]) {
+  test(`existing: selected spec chats without a run, execution=${execution}`, async ({ page, context }) => {
+    const state = await fixture(context, page, { execution })
+    const chat = await openChat(page)
+    await chat.getByRole("textbox", { name: "Your question" }).fill("Explain the spec")
+    await chat.getByRole("button", { name: "Ask", exact: true }).click()
+    await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+    expect(state.requests).toHaveLength(1)
+    expect(state.requests[0]).toMatchObject({ name, spec: state.content, output: null })
+    expect(state.logs).toBe(execution ? 1 : 0)
+  })
+}
+
+test("failed log refresh permits file-bound spec-only chat with a disclosure", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true, logError: true })
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  await question.fill("Explain this file without its session output")
+  await chat.getByRole("button", { name: "Ask", exact: true }).click()
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  await expect(chat.getByRole("region", { name: "Chat context" })).toContainText(/output.*unavailable|unavailable.*output/i)
+  await expect(question).toHaveValue("")
+  expect(state.logs).toBe(1)
+  expect(state.requests).toHaveLength(1)
+  expect(state.requests[0]).toMatchObject({ name, spec: state.content, output: null })
+  expect(state.unexpected).toEqual([])
+})
+
+test("existing: provider-unconfigured chat opens but cannot invent an answer", async ({ page, context }) => {
+  const state = await fixture(context, page, { chat: false })
+  const chat = await openChat(page)
+  await expect(chat.getByText(/AI chat is not configured/)).toBeVisible()
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
+  expect(state.requests).toHaveLength(0)
+})
+
+test("Shift+Tab accepts a visible ghost suggestion, with one undo step", async ({ page, context }) => {
+  await fixture(context, page, { completion: true })
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.fill("Build")
+  await expect(page.locator(".completion-ghost")).toHaveText(" next")
+  await editor.press("Shift+Tab")
+  await expect(editor).toHaveValue("Build next")
+  await expect(editor).toBeFocused()
+  await editor.press("Control+z")
+  await expect(editor).toHaveValue("Build")
+})
+
+test("plain Tab spaces rather than accepting a visible ghost", async ({ page, context }) => {
+  await fixture(context, page, { completion: true })
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.fill("Build")
+  await expect(page.locator(".completion-ghost")).toHaveText(" next")
+  await editor.press("Tab")
+  await expect(editor).toHaveValue("Build ") // Column 5 to two-column stop 6.
+  await expect(editor).toBeFocused()
+})
+
+test("preserve: plain Enter inserts a newline without automatic indentation", async ({ page, context }) => {
+  const state = await fixture(context, page)
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.press("Control+End")
+  await editor.press("Enter")
+  await expect(editor).toHaveValue("  Build a tool\n")
+  expect(state.requests).toHaveLength(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test("preserve: Shift+Tab without a ghost leaves text unchanged and navigates backward", async ({ page, context }) => {
+  await fixture(context, page)
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.focus()
+  await editor.press("Shift+Tab")
+  await expect(editor).toHaveValue("  Build a tool")
+  await expect(editor).not.toBeFocused()
+})
+
+test("preserve: chat Shift+Enter stays a newline and plain Enter sends", async ({ page, context }) => {
+  const state = await fixture(context, page)
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  await question.fill("  First line")
+  await question.press("Shift+Enter")
+  await expect(question).toHaveValue("  First line\n")
+  expect(state.requests).toHaveLength(0)
+  await question.pressSequentially("Second line")
+  await question.press("Enter")
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.requests[0]).toMatchObject({ name, messages: [{ role: "user", content: "First line\nSecond line" }] })
+  expect(state.unexpected).toEqual([])
+})
+
+test("preserve: an unsaved file chats without creating a saved file or run", async ({ page, context }) => {
+  const state = await fixture(context, page, { empty: true, execution: true })
+  // Freeze opener autosave; popup still processes its own real timers/messages.
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
+  await page.getByRole("textbox", { name: "New filename" }).fill(name)
+  await page.getByRole("button", { name: "Create file" }).click()
+  await page.getByRole("textbox", { name: `Edit ${name}` }).fill("Unsaved draft")
+  const chat = await openChat(page)
+  await chat.getByRole("textbox", { name: "Your question" }).fill("Explain my draft")
+  await chat.getByRole("button", { name: "Ask", exact: true }).click()
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.requests[0]).toMatchObject({ name, spec: "Unsaved draft", unsaved: true, output: null })
+  expect(state.fileWrites).toBe(0)
+  expect(state.logs).toBe(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test("selected lines keep direction, undo and redo across tab switches", async ({ page, context }) => {
+  await fixture(context, page)
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.fill("one\ntwo\nthree")
+  await editor.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(1, 8, "backward"))
+  await editor.press("Tab")
+  await expect(editor).toHaveValue("  one\n  two\nthree")
+  expect(await editor.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([3, 12, "backward"])
+  await page.getByRole("textbox", { name: "New filename" }).fill("other.md")
+  await page.getByRole("button", { name: "Create file" }).click()
+  const other = page.getByRole("textbox", { name: "Edit other.md" })
+  await other.fill("Independent")
+  await other.press("Tab")
+  await page.getByRole("navigation", { name: "Editor tabs" }).getByRole("button", { name: new RegExp(`^${name}`) }).click()
+  await editor.press("Control+z")
+  await expect(editor).toHaveValue("one\ntwo\nthree")
+  expect(await editor.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([1, 8, "backward"])
+  await editor.press("Control+Shift+z")
+  await expect(editor).toHaveValue("  one\n  two\nthree")
+})
+
+test("Escape releases forward focus once; IME and modified keys are untouched", async ({ page, context }) => {
+  await fixture(context, page, { completion: true })
+  const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+  await editor.fill("Build")
+  await expect(page.locator(".completion-ghost")).toHaveText(" next")
+  for (const init of [
+    { key: "Tab", ctrlKey: true }, { key: "Tab", altKey: true }, { key: "Tab", metaKey: true },
+    { key: "Enter", shiftKey: true, altKey: true }, { key: "Tab", isComposing: true },
+    { key: "Enter", shiftKey: true, keyCode: 229 },
+  ]) {
+    await editor.dispatchEvent("keydown", init)
+    await expect(editor).toHaveValue("Build")
+  }
+  await editor.dispatchEvent("compositionstart")
+  await editor.dispatchEvent("keydown", { key: "Tab" })
+  await editor.dispatchEvent("keydown", { key: "Enter", shiftKey: true })
+  await expect(editor).toHaveValue("Build")
+  await editor.dispatchEvent("compositionend")
+  await editor.press("Escape")
+  await editor.press("Tab")
+  await expect(page.getByRole("button", { name: "Download", exact: true })).toBeFocused()
+  await editor.focus()
+  await editor.press("Tab")
+  await expect(editor).toHaveValue("Build ")
+  await expect(editor).toBeFocused()
+  await editor.press("Control+z")
+  await expect(editor).toHaveValue("Build")
+})
+
+for (const width of [1440, 320]) {
+  test(`spacing preserves scrolled mirrors and caret at ${width}px`, async ({ page, context }) => {
+    await fixture(context, page)
+    await page.setViewportSize({ width, height: 900 })
+    const editor = page.getByRole("textbox", { name: `Edit ${name}` })
+    const value = "  Earlier line\n".repeat(60) + "  End"
+    await editor.fill(value)
+    await editor.press("Control+End")
+    const top = await editor.evaluate((node: HTMLTextAreaElement) => node.scrollTop)
+    await editor.press("Shift+Enter")
+    await expect(editor).toHaveValue(value + "\n  ")
+    expect(await editor.evaluate((node: HTMLTextAreaElement) => node.selectionStart)).toBe(value.length + 3)
+    for (const layer of [".syntax-mirror", ".completion-mirror"]) {
+      expect(await page.locator(layer).evaluate((node) => node.scrollTop)).toBe(await editor.evaluate((node) => node.scrollTop))
+    }
+    await editor.press("Control+z")
+    await expect(editor).toHaveValue(value)
+    expect(await editor.evaluate((node: HTMLTextAreaElement) => node.scrollTop)).toBe(top)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
+test("chat launches from Performance view, reuses its popup and focuses the composer without side effects", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true })
+  await page.getByRole("button", { name: "Performance output", exact: true }).click()
+  const chat = await openChat(page)
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeFocused()
+  await expect(chat.getByRole("heading", { name, exact: true })).toBeVisible()
+  await chat.getByRole("link", { name: "Open workspace" }).focus()
+  await page.getByRole("button", { name: "Open session chat", exact: true }).click()
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeFocused()
+  expect(context.pages()).toHaveLength(2)
+  expect(state.logs).toBe(0)
+  expect(state.requests).toHaveLength(0)
+  expect(state.fileWrites).toBe(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test("outage and recovery segment history without changing last-answer evidence", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true })
+  const run = { id: "known-run", name, status: "running", output: "RUN EVIDENCE", truncated: false, recoverable: true }
+  let unavailable = false
+  let id = run.id
+  await context.route(`**/api/files/${name}/run`, (route) => route.fulfill({ json: { ...run, id } }))
+  await context.route(`**/api/files/${name}/run/log`, (route) => route.fulfill({ json: { ...run, id, transportUnavailable: unavailable } }))
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const send = async (text: string) => { await question.fill(text); await question.press("Enter"); await expect(question).toHaveValue("") }
+  await send("Explain run evidence")
+  expect(state.requests[0].output).toMatchObject({ id: "known-run", output: "RUN EVIDENCE" })
+  unavailable = true
+  await send("Explain just the file")
+  expect(state.requests[1]).toMatchObject({ output: null, messages: [{ role: "user", content: "Explain just the file" }] })
+  await expect(chat.getByRole("status")).toContainText("outage does not mean the run ended")
+  await expect(chat.getByText(/Last answer: Session output unavailable/)).toBeVisible()
+  await chat.getByText("Inspect last answer input", { exact: true }).click()
+  await expect(chat.locator(".chat-answer-context")).toContainText("Output unavailable / file only")
+  await expect(chat.getByRole("region", { name: "Chat context" })).toContainText("known-run")
+  await expect(chat.locator(".chat-answer-context pre").last()).toHaveText("No output supplied.")
+  await send("More about this file")
+  expect(state.requests[2].messages).toEqual([
+    { role: "user", content: "Explain just the file" }, { role: "assistant", content: "Mock assistant answer" }, { role: "user", content: "More about this file" },
+  ])
+  unavailable = false
+  await send("Run recovered")
+  expect(state.requests[3].messages).toEqual([{ role: "user", content: "Run recovered" }])
+  id = "new-run"
+  await send("New run")
+  expect(state.requests[4]).toMatchObject({ output: { id }, messages: [{ role: "user", content: "New run" }] })
+})
+
+for (const mode of ["timeout", "unavailable-status"] as const) {
+  test(`optional output ${mode} sends only file context and ignores late results`, async ({ page, context }) => {
+    const state = await fixture(context, page, { execution: true })
+    let release!: () => Promise<void>
+    await context.route(`**/api/files/${name}/run/log`, async (route) => {
+      const json = { id: "stale-run", name, status: mode === "timeout" ? "running" : "unavailable: SSH", output: "STALE OUTPUT", truncated: false, recoverable: true }
+      if (mode === "timeout") release = async () => { await route.fulfill({ json }).catch(() => {}) }
+      else await route.fulfill({ json })
+    })
+    const chat = await openChat(page)
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    await question.fill("Explain file only")
+    await question.press("Enter")
+    await expect(question).toHaveValue("", { timeout: 7000 })
+    expect(state.requests[0]).toMatchObject({ name, spec: state.content, output: null })
+    if (mode === "timeout") await release()
+    await chat.getByText("Inspect last answer input", { exact: true }).click()
+    await expect(chat.locator(".chat-answer-context pre").last()).toHaveText("No output supplied.")
+    await expect(chat.getByText(/Last answer: Session output unavailable/)).toBeVisible()
+  })
+}
+
+for (const status of [401, 403]) {
+  test(`HTTP ${status} blocks a provider call and retains the draft`, async ({ page, context }) => {
+    const state = await fixture(context, page, { execution: true })
+    await context.route(`**/api/files/${name}/run/log`, (route) => route.fulfill({ status, json: { error: "Authentication required" } }))
+    const chat = await openChat(page)
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    await question.fill("Keep this draft")
+    await question.press("Enter")
+    await expect(chat.getByRole("alert")).toHaveText("Authentication required")
+    await expect(question).toHaveValue("Keep this draft")
+    expect(state.requests).toHaveLength(0)
+  })
+}
+
+test("closed opener uses the named saved file; unreadable file is not fabricated", async ({ page, context }) => {
+  const state = await fixture(context, page)
+  const chat = await openChat(page)
+  await page.close()
+  let missing = true
+  await context.route(`**/api/files/${name}`, (route) => missing
+    ? route.fulfill({ status: 404, json: { error: "File missing" } })
+    : route.fulfill({ json: { name, content: "", revision: "blank" } }))
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  await question.fill("Keep me for retry")
+  await question.press("Enter")
+  await expect(chat.getByRole("alert")).toContainText("File context unavailable. Reopen this file")
+  await expect(question).toHaveValue("Keep me for retry")
+  expect(state.requests).toHaveLength(0)
+  missing = false
+  await question.press("Enter")
+  await expect(question).toHaveValue("")
+  expect(state.requests[0]).toMatchObject({ name, spec: "", unsaved: false, output: null })
+})
+
+test("duplicate submits are blocked; provider errors preserve history for retry", async ({ page, context }) => {
+  const state = await fixture(context, page)
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  await question.fill("First")
+  await question.press("Enter")
+  await expect(question).toHaveValue("")
+  let count = 0
+  let release!: () => Promise<void>
+  await context.route("**/api/chat", (route) => {
+    count++
+    state.requests.push(route.request().postDataJSON())
+    release = async () => { await route.fulfill({ status: 503, json: { error: "Provider unavailable" } }) }
+  })
+  await question.fill("Retry me")
+  await question.evaluate((node: HTMLTextAreaElement) => { node.form!.requestSubmit(); node.form!.requestSubmit() })
+  await expect.poll(() => count).toBe(1)
+  await release()
+  await expect(chat.getByRole("alert")).toHaveText("Provider unavailable")
+  await expect(question).toHaveValue("Retry me")
+  await expect(chat.getByRole("log").locator("article")).toHaveCount(2)
+  await context.unroute("**/api/chat")
+  await question.press("Enter")
+  await expect(question).toHaveValue("")
+  expect(state.requests[1].messages).toEqual(state.requests[2].messages)
+  await expect(chat.getByRole("log").locator("article")).toHaveCount(4)
+})

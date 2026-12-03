@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { completionPrefix } from "./completions"
 import { completionMarker } from "./completion-marker"
+import { editorSpacing } from "./editor-spacing"
 import { highlightSpec } from "./highlighting"
 import { recordEdit, stepHistory, type EditorHistory, type EditorSnapshot } from "./tabs"
 
@@ -26,6 +27,7 @@ export function Editor({ active, name, value: content, token, available, enabled
   const beforeInput = useRef<EditorSnapshot | null>(null)
   const composition = useRef<EditorSnapshot | null>(null)
   const editing = useRef(false)
+  const escapeTab = useRef(false)
   const plain = value.length > 256 * 1024 || (value.match(/\n/g)?.length ?? 0) >= 5000
   const lines = plain ? [] : highlightSpec(value)
   const [selection, setSelection] = useState({ start: 0, end: 0 })
@@ -161,7 +163,7 @@ export function Editor({ active, name, value: content, token, available, enabled
       <label title={available ? "Sends recent editor text to your configured model provider" : "Configure a model provider in workspace Settings"}>
         <input type="checkbox" checked={available && enabled} disabled={!available} onChange={(event) => onEnabled(event.target.checked)} /> Trailing completions
       </label>
-      <span id={active ? "completion-help" : undefined} aria-live="polite">{!available ? "AI not configured: choose a provider in Settings or configure the server environment" : suffix ? "Tab to accept part / Esc to dismiss" : message || "One sentence part at a time"}</span>
+      <span id={active ? "completion-help" : undefined} aria-live="polite">{!available ? "AI not configured: choose a provider in Settings or configure the server environment" : suffix ? "Shift+Tab to accept part / Esc to dismiss" : message || "One sentence part at a time"}</span>
       {plain && <span>Large file: plain-text display (highlighting and line numbers off)</span>}
       {/* Reserve space so showing acceptance does not shrink a scrolled editor. */}
       <button style={{ visibility: suffix ? "visible" : "hidden" }} disabled={!suffix} onPointerDown={(event) => event.preventDefault()} onClick={accept} title={suffix}>Accept part</button>
@@ -173,15 +175,16 @@ export function Editor({ active, name, value: content, token, available, enabled
       <div ref={mirror} className="code completion-mirror" aria-hidden="true">
         {value.slice(0, selection.start)}<span className="completion-anchor"><span className="completion-ghost">{suffix}</span></span>{value.slice(selection.start)}{"\n"}
       </div>
-      <textarea ref={input} className="code" aria-label={`Edit ${name}`} aria-describedby="completion-help editor-shortcuts" title="/ toggles completed outside fenced code; Alt+/ types a literal slash" spellCheck={false} value={value} placeholder="What should we build?"
+      <textarea ref={input} className="code" aria-label={`Edit ${name}`} aria-describedby="completion-help editor-shortcuts" aria-keyshortcuts="Tab Shift+Tab Shift+Enter" title="Tab: spaces; Shift+Enter: auto-indent; Shift+Tab: accept ghost; Escape then Tab: leave editor" spellCheck={false} value={value} placeholder="What should we build?"
         onChange={(event) => {
           if (!active || editing.current) return
+          escapeTab.current = false
           if (composition.current) { onChange(event.target.value); select() }
           else changed(beforeInput.current ?? { ...snapshot(), value, start: selection.start, end: selection.end }, (event.nativeEvent as InputEvent).inputType ?? "input")
           setDismissed(false)
         }}
         onSelect={select} onScroll={scroll}
-        onFocus={(event) => { if (!active) { event.currentTarget.blur(); return }; setFocused(true); select() }} onBlur={() => { setFocused(false); history.current.last = undefined }}
+        onFocus={(event) => { if (!active) { event.currentTarget.blur(); return }; escapeTab.current = false; setFocused(true); select() }} onBlur={() => { escapeTab.current = false; setFocused(false); history.current.last = undefined }}
         onCompositionStart={() => { if (!active) return; composition.current = snapshot(); setComposing(true) }} onCompositionEnd={() => {
           if (composition.current) changed(composition.current, "composition")
           composition.current = null
@@ -190,6 +193,43 @@ export function Editor({ active, name, value: content, token, available, enabled
         }}
         onKeyDown={(event) => {
           if (!active || composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          const leave = escapeTab.current
+          if (event.key !== "Shift") escapeTab.current = false
+          const unmodified = !event.ctrlKey && !event.metaKey && !event.altKey && !event.getModifierState("AltGraph")
+          if (unmodified && event.key === "Escape") {
+            escapeTab.current = true
+            setDismissed(true)
+            setSuggestion({ value: "", start: 0, suffix: "" })
+            return
+          }
+          if (unmodified && event.key === "Tab" && event.shiftKey) {
+            const node = event.currentTarget
+            if (suffix && node.value === value && node.selectionStart === selection.start && node.selectionEnd === selection.end) { event.preventDefault(); accept() }
+            return
+          }
+          if (unmodified && ((event.key === "Tab" && !event.shiftKey && !leave) || (event.key === "Enter" && event.shiftKey))) {
+            event.preventDefault()
+            const before = snapshot()
+            const next = editorSpacing(before, event.key === "Enter")
+            const node = event.currentTarget
+            const start = event.key === "Tab" && before.start !== before.end
+              ? before.start === 0 ? 0 : before.value.lastIndexOf("\n", before.start - 1) + 1
+              : before.start
+            // Keep native menu undo available as well as our per-file history.
+            const text = next.value.slice(start, next.end)
+            editing.current = true
+            node.setSelectionRange(start, before.end)
+            if (!document.execCommand("insertText", false, text)) node.setRangeText(text, start, before.end, "end")
+            editing.current = false
+            node.setSelectionRange(next.start, next.end, next.direction)
+            node.scrollTop = next.top
+            node.scrollLeft = next.left
+            changed(before, event.key === "Enter" ? "indent-newline" : "spacing")
+            scroll()
+            setDismissed(true)
+            setSuggestion({ value: "", start: 0, suffix: "" })
+            return
+          }
           if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y")) {
             event.preventDefault()
             undo(event.shiftKey || event.key.toLowerCase() === "y")
@@ -218,8 +258,6 @@ export function Editor({ active, name, value: content, token, available, enabled
             return
           }
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); onSave() }
-          if (event.key === "Escape") { setDismissed(true); setSuggestion({ value: "", start: 0, suffix: "" }) }
-          if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && suffix) { event.preventDefault(); accept() }
         }} />
     </div>
   </>
