@@ -12,6 +12,12 @@ The latest file buffer is required; if the opener is unavailable, chat reads the
 named saved file. A missing/unreadable file is an error, not an empty invented
 spec. Reopen the file in the workspace or retry; the question is retained.
 
+Text chat's editor-context handshake does not require `crypto.randomUUID` or a
+running build. It uses a fresh request nonce with same-origin/opener/file checks,
+including on browsers where `randomUUID` is unavailable. HTTPS is still
+recommended for remote access; this compatibility fix does not secure HTTP or
+remove the separate secure-context and permission requirements for voice.
+
 Session output is optional. Before each question, chat refreshes it with a
 three-second deadline and cancels abandoned requests. Failed or unavailable
 output is omitted, never replaced by cached logs. The UI discloses **Session

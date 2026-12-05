@@ -106,6 +106,33 @@ for (const execution of [false, true]) {
   })
 }
 
+for (const unsaved of [false, true]) {
+  test(`chat without a build works when randomUUID is unavailable, unsaved=${unsaved}`, async ({ page, context }) => {
+    // Non-local HTTP pages and older browsers need not expose randomUUID.
+    // Emulate that capability boundary without transmitting any real credentials.
+    await context.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true }))
+    const state = await fixture(context, page, { empty: unsaved, execution: true })
+    if (unsaved) {
+      await page.clock.install()
+      await page.clock.pauseAt(new Date(Date.now() + 1000))
+      await page.getByRole("textbox", { name: "New filename" }).fill(name)
+      await page.getByRole("button", { name: "Create file" }).click()
+      await page.getByRole("textbox", { name: `Edit ${name}` }).fill("Unsaved context without a build")
+    }
+    const chat = await openChat(page)
+    expect(await chat.evaluate(() => typeof crypto.randomUUID)).toBe("undefined")
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    await question.fill("Discuss this file without starting a build")
+    await question.press("Enter")
+    await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+    await expect(chat.getByRole("region", { name: "Chat context" })).toContainText("Live editor buffer")
+    expect(state.requests[0]).toMatchObject({ name, spec: unsaved ? "Unsaved context without a build" : state.content, unsaved, output: null })
+    expect(state.fileWrites).toBe(0)
+    expect(state.logs).toBe(unsaved ? 0 : 1)
+    expect(state.unexpected).toEqual([])
+  })
+}
+
 test("failed log refresh permits file-bound spec-only chat with a disclosure", async ({ page, context }) => {
   const state = await fixture(context, page, { execution: true, logError: true })
   const chat = await openChat(page)

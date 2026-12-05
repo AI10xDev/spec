@@ -12,7 +12,9 @@ async function editorBuffer(name: string, signal: AbortSignal): Promise<Tab | nu
   signal.throwIfAborted()
   if (!window.opener || window.opener.closed) return null
   return new Promise((resolve) => {
-    const id = crypto.randomUUID()
+    // randomUUID requires a secure context; getRandomValues also works on HTTP.
+    // Keep a fresh correlation nonce and the origin/opener/name checks below.
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
     const finish = (tab: Tab | null) => {
       clearTimeout(timer)
       window.removeEventListener("message", receive)
