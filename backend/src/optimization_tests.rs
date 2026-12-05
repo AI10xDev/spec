@@ -746,7 +746,6 @@ def evaluate_directory(**kwargs):
     assert!(!directory.join("execution-profile.json").exists());
     assert_eq!(state.jobs.lock().unwrap().len(), 1);
     assert!(state.jobs.lock().unwrap()[0].optimization);
-    assert!(state.performance_state.jobs.lock().unwrap().is_empty());
     assert!(!root.path().join(".performance-output").exists());
     assert!(!root.path().join(".performance-runs").exists());
     let live = json(
@@ -806,8 +805,8 @@ def evaluate_directory(**kwargs):
         cancelled
     );
     assert_eq!(
-        json(request(fresh, "GET", "/api/performance", Value::Null).await).await,
-        Value::Null
+        request(fresh, "GET", "/api/performance", Value::Null).await.status(),
+        StatusCode::NOT_FOUND
     );
 }
 

@@ -153,8 +153,7 @@ pub(super) async fn enqueue(
     }
     let jobs = recovery::restore(&app, &id)?;
     let parent = jobs.iter().find(|job| job.id == id).unwrap();
-    if app.performance
-        || parent.repository_save
+    if parent.repository_save
         || parent.optimization
         || parent.name != input.name
         || app
@@ -217,9 +216,6 @@ pub(super) async fn delete(
 }
 
 pub(super) fn stop(app: &App, id: &str) -> Result<()> {
-    if app.performance {
-        return Ok(());
-    }
     recovery::valid_id(id)?;
     let _files = app.files.lock().unwrap();
     drop(recovery::restore(app, id)?);

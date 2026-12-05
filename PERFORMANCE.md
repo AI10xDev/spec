@@ -1,102 +1,30 @@
-# Performance
+# Performance retirement
 
-Click **Performance**, enter the remote **Project folder**, optionally select
-**Use current editor as instructions**, then click **Run Gemma RL (built)** and
-confirm trusted execution. Results appear in **Performance output**. No editor tab
-or previous spec session is needed. Optional unsaved instructions accept prose or
-JSON with any filename extension, without saving the file locally (at most 1 MiB).
+The header **Performance** button is a local placeholder for future functionality.
+Click, Enter or Space opens it; **Close Performance** or Escape inside the panel
+closes it and returns focus. Settings disables the button. No project selection,
+search, recovery, polling, cancellation, API calls or workload execution is attached.
+The typed callback and React event lifecycle live in
+`frontend/src/performance-placeholder.tsx`; no perpetual event loop is used.
 
-`backend/src/performance-session.py` starts a fresh builder session to inspect the
-project's existing documentation/configuration and run its built Gemma RL workflow
-(`gemma4-policy`), not distillation. The agent is instructed not to rebuild, download
-models/data, invent datasets/evaluators, or substitute synthetic results. Missing
-prerequisites must be reported rather than silently provisioned. These instructions
-are not a sandbox; authorized tools can modify remote files and incur costs.
+The old `/api/performance`, `/api/performance/runs`, run-detail/cancel and
+`/api/projects/search` routes are unregistered (404). The `performance` remote
+launch mode is rejected before run storage or workload creation.
 
-Performance has its own admission, busy, recovery, polling, and cancellation state.
-Spec saving, autosave, continuation, and queued feedback retain their existing
-guards. An unresolved spec such as `ref_web`, or failure to list spec runs, does not
-block Performance admission. **Active runs** remains the spec/legacy Optimization inspector;
-Performance does not clear, cancel, or relink those runs. Concurrent workflows can
-run in different physical projects. The remote launcher still enforces shared
-repository locks and unresolved-run guards for the selected project: Performance
-cannot overlap a conflicting harness in the same Git worktree or non-Git project.
-These locks are coordination, not a sandbox for arbitrary tools or external jobs.
+Pre-retirement source, tests and integration snapshots are preserved under
+[archive/performance](archive/performance/README.md), outside runtime and normal
+test discovery, with exact paths, source revision and SHA-256 hashes.
 
-The Performance form lists only its own blockers. **Refresh Performance runs**
-refreshes that list; **Load Performance output** inspects a selected session.
-**Recover latest Performance** restores the latest session, including after reload.
-**Stop run** in Performance output cancels only the displayed Performance session.
-Its own active/unresolved sessions and unavailable initial recovery/list status
-block duplicate launches. Opening or refreshing the form never launches or cancels.
-If execution is disabled, configure `SPEC_SSH_TARGET` and `SPEC_SSH_WORKSPACE` on
-the backend and restart it. The header remains available outside Settings.
+**Operational boundary:** this refactor does not stop existing detached sessions
+or delete `.performance-runs` / `.performance-output`. Operators must resolve any
+historical jobs separately before deployment; the removed UI cannot manage them.
+Historical repository conflict guards remain fail-closed for unresolved sessions.
+Do not delete records merely to bypass those guards.
 
-Authenticated endpoints:
-
-- `POST /api/performance`: `{"project":"my-project","spec":null}`, or a `spec`
-  object with `name` and `content` containing optional builder instructions.
-- `GET /api/performance`: latest Performance output, or null.
-- `GET /api/performance/runs`: active/unresolved Performance sessions.
-- `GET /api/performance/runs/{id}`: session output/status.
-- `POST /api/performance/runs/{id}/cancel`: cancel that session only.
-
-The legacy `POST /api/optimize` contracts (`{name, content}` and `{project, spec}`)
-retain their original optimizer/pipeline behavior, spec admission guards,
-`GET /api/optimize` association, and `/api/runs/{id}` recovery/cancellation.
-Only the new Performance button uses `/api/performance` and the Gemma builder.
-
-Local recovery records use `.performance-output`; remote session files use
-`.performance-runs`. Missing directories remain unresolved, never assumed complete.
-Preflight dependency failures after private storage creation publish a confirmed
-rejection status instead of leaving an ambiguous missing remote session.
-
-## Project Name Search
-
-Enter part of a folder name in **Project folder**, then click **Search with
-Explore**. Choose a result from **Matching projects** to fill its absolute remote
-path. Duplicate folder names are distinguished by their paths. Selecting a result
-does not start execution or save the editor; **Run Gemma RL (built)** remains separate.
-Manual relative or absolute paths still work without search.
-
-Search runs only on explicit clicks, never on typing or opening Performance. It
-uses the saved AI settings profile when available; otherwise it uses the remote
-OpenCode provider configuration. Only the query and matching directory paths are
-sent to the model, not project file contents. Model calls may incur costs and
-directory names/paths may themselves be sensitive.
-
-The search root is the **parent of the resolved remote `SPEC_SSH_WORKSPACE`**,
-allowing sibling projects to be found. The response displays this root. Directory
-inventory is bounded to three levels and 3,000 entries; hidden directories,
-symlinks, dependency trees and common build/cache directories are excluded. A
-case-insensitive name substring filters up to 40 candidates, then the actual
-OpenCode **explore** agent ranks up to 20 results. Explore runs as a primary agent
-in a temporary directory with all tool permissions denied and plugins disabled.
-Its selections must be members of the observed inventory and still be real
-directories. Invented or stale paths fail the search, with no fabricated fallback.
-An empty inventory returns no matches without calling a model. Truncation warnings
-mean additional matches may exist; refine the query or enter a path manually.
-
-The execution host needs Python 3.11+, Linux and OpenCode. Executable resolution
-uses `SPEC_PROJECT_SEARCH_OPENCODE`, then `opencode-source`, then `opencode` on the
-remote PATH (including `~/.local/bin` and `~/.bun/bin`). No shell alias file is
-sourced and no automatic tool-approval flag is enabled. Search has a 35-second
-worker deadline, a 45-second remote wrapper deadline, bounded request/output sizes,
-and one active request per web backend. It does not create a build/optimization
-job, take its repository lock, or write `.spec-runs` artifacts. OpenCode may retain
-its ordinary session/provider metadata; temporary profile files are removed.
-
-Editing the input or closing the form aborts the browser request and discards stale
-results. An already submitted remote/model request may continue until completion
-or its deadline; dismissing the UI is not proof that model usage stopped. Loading,
-no-match, error and retry states leave manual path entry available.
-
-The authenticated endpoint is `POST /api/projects/search` with
-`{"query":"project-name"}` (1-100 UTF-8 bytes, printable name text, not a path).
-It returns `{"projects":[{"name":"project-name","path":"/remote/project-name"}],
-"truncated":false,"agent":"explore","root":"/remote"}`. Provider profiles and
-helper code travel to SSH only over stdin; neither raw provider errors nor keys
-are returned to the browser.
+The legacy `POST /api/optimize` contracts (`{name, content}` and `{project, spec}`),
+`GET /api/optimize` association and `/api/runs/{id}` recovery/cancellation remain.
+They are independent of the retired button. The following standalone pipeline
+instructions are retained for that legacy API, not a replacement button feature.
 
 ## Standalone Pipeline Runner
 

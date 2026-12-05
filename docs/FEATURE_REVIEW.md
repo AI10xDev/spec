@@ -1,10 +1,10 @@
 # Feature Review Reports
 
-Choose **Feature review** beside **Performance output**. Enter the public GitHub
+Choose **Feature review** in **Output & logs**. Enter the public GitHub
 repository URL and one to three competitor repository URLs, then choose
 **Generate feature report**. The configured text provider in Settings (or the
 server's text-provider environment) writes the review. This can incur provider
-charges. It does not launch, save, cancel, or continue a build or Performance run.
+charges. It does not launch, save, cancel, or continue a build.
 
 The dialog presents a concise feature summary, findings, supported strengths,
 competitor comparison tables, limitations, source citations and a workflow.

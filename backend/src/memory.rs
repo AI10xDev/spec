@@ -486,9 +486,6 @@ struct Database {
 
 impl Database {
     fn open(app: &App) -> Result<Self> {
-        if app.performance {
-            return Err(error("memory is only available for spec builds"));
-        }
         let directory = recovery::directory(app, true)?;
         private(&directory.metadata()?, true)?;
         let path = anchored(&directory, DB_NAME);
@@ -737,7 +734,7 @@ impl Database {
 
 /// Best-effort indexing must never delay persistence/cancellation on SQLite.
 pub(super) fn schedule(app: &App, job: &Job) {
-    if app.performance || job.repository_save || job.optimization {
+    if job.repository_save || job.optimization {
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -796,7 +793,7 @@ pub(super) fn schedule(app: &App, job: &Job) {
 
 #[cfg(test)]
 pub(super) fn sync(app: &App, job: &Job) -> Result<()> {
-    if app.performance || job.repository_save || job.optimization {
+    if job.repository_save || job.optimization {
         return Ok(());
     }
     let _gate = DATABASE_GATE
@@ -1629,7 +1626,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let app = crate::tests::app(root.path());
         let mut excluded = job(None);
-        sync(&app.performance_app(), &excluded).ok().unwrap();
         excluded.repository_save = true;
         sync(&app, &excluded).ok().unwrap();
         excluded.repository_save = false;
@@ -1650,7 +1646,6 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert!(Database::open(&app.performance_app()).is_err());
     }
 
     #[test]

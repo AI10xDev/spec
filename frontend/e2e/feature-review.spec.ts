@@ -1,3 +1,4 @@
+import "./retirement-guard"
 import { test, expect } from "@playwright/test"
 import type { Page, Route } from "@playwright/test"
 import { spawn } from "node:child_process"
@@ -110,8 +111,7 @@ async function workspace(page: Page, post: (route: Route) => Promise<void>, imag
     async unchanged() {
       await expect(editor).toHaveValue(unsaved)
       await expect(page.locator(".editor-pane .badge")).toHaveText("Unsaved")
-      await expect(page.getByRole("button", { name: "Current file: foo.md", exact: true })).toHaveAttribute("aria-pressed", "true")
-      await expect(page.getByRole("button", { name: "Performance output", exact: true })).toHaveAttribute("aria-pressed", "false")
+      await expect(page.getByRole("button", { name: "Performance output", exact: true })).toHaveCount(0)
       expect(await readFile(path.join(directory, "foo.md"), "utf8")).toBe(saved)
       expect(await readFile(path.join(directory, "foo.md.out"), "utf8")).toBe(retained)
       expect(mutations.filter((request) => request.path !== "/api/feature-review" || request.method !== "POST")).toEqual([])
@@ -130,15 +130,10 @@ async function open(page: Page) {
   return dialog
 }
 
-test("button adjoins Performance output; modal owns focus, blocks run shortcuts and restores focus", async ({ page }) => {
+test("button remains in Output & logs; modal owns focus, blocks run shortcuts and restores focus", async ({ page }) => {
   const state = await workspace(page, (route) => route.fulfill({ json: fixture() }))
   const button = page.getByRole("button", { name: "Feature review", exact: true })
-  const performance = page.getByRole("button", { name: "Performance output", exact: true })
-  expect(await performance.evaluate((element) => element.nextElementSibling?.textContent)).toBe("Feature review")
-  const left = (await performance.boundingBox())!
-  const right = (await button.boundingBox())!
-  expect(left.x + left.width).toBeLessThanOrEqual(right.x)
-  expect(left.y).toBe(right.y)
+  await expect(page.getByRole("region", { name: "Output and logs pane" }).getByRole("button", { name: "Feature review", exact: true })).toBeVisible()
   const dialog = await open(page)
   expect(await dialog.evaluate((element) => element.matches(":modal"))).toBe(true)
   const close = dialog.getByRole("button", { name: "Close feature review" })

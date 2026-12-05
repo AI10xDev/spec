@@ -1,3 +1,4 @@
+import "./retirement-guard"
 import { test, expect } from "@playwright/test"
 import type { Page } from "@playwright/test"
 import { spawn } from "node:child_process"
@@ -50,9 +51,8 @@ const blockers = [
 ]
 const detail = { ...blockers[0], output: "Cached build output", truncated: false, recoverable: true, continuable: false }
 const fileRun = { ...detail, id: "file-run", name: "optimization", status: "completed", recoverable: false, output: "Independent file output", continuable: true }
-const optimizer = { ...fileRun, id: "latest-optimizer", output: "Latest optimization metrics", continuable: false }
 
-async function workspace(page: Page, options: { execution?: boolean; file?: typeof fileRun; optimization?: typeof optimizer | null } = {}) {
+async function workspace(page: Page, options: { execution?: boolean; file?: typeof fileRun } = {}) {
   const requests: { path: string; method: string }[] = []
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
@@ -65,13 +65,10 @@ async function workspace(page: Page, options: { execution?: boolean; file?: type
     if (pathname === "/api/config") return route.fulfill({ json: { execution: options.execution ?? true, completion: false, chat: false, realtime: false, azureRealtime: false } })
     if (pathname === "/api/files") return route.fulfill({ json: ["unopened.md", "optimization"].map((name) => ({ name, modified: 0, bytes: 10 })) })
     if (pathname === "/api/repository") return route.fulfill({ json: { connected: true, dirty: true, directory: "/fixture", model: "fixture-model" } })
-    if (pathname === "/api/performance") return route.fulfill({ json: options.optimization === undefined ? optimizer : options.optimization })
-    if (pathname === "/api/performance/runs") return route.fulfill({ json: [] })
     if (pathname === "/api/files/optimization") return route.fulfill({ json: { name: "optimization", content: "Saved editor text", revision: "r1" } })
     if (pathname === "/api/files/optimization/run") return route.fulfill({ json: options.file ?? fileRun })
     if (pathname === "/api/runs") return route.fulfill({ json: blockers })
     if (pathname === "/api/runs/file-run") return route.fulfill({ json: options.file ?? fileRun })
-    if (pathname === "/api/performance/runs/latest-optimizer") return route.fulfill({ json: options.optimization ?? optimizer })
     const run = blockers.find((run) => pathname === `/api/runs/${run.id}`)
     if (run) return route.fulfill({ json: { ...detail, ...run } })
     return route.fulfill({ status: 404, json: { error: `Unexpected request: ${pathname}` } })
@@ -169,56 +166,6 @@ for (const width of [1440, 390, 320]) {
     await inspector(page).getByRole("button", { name: "Close active runs" }).click()
     await expect(button).toBeFocused()
     await expect(button).toHaveAttribute("aria-expanded", "false")
-    expect(errors).toEqual([])
-  })
-}
-
-for (const width of [1440, 320]) {
-  test(`Performance preserves backend errors without retrying or cancelling spec runs at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 })
-    await page.clock.install()
-    await page.clock.pauseAt(new Date(Date.now() + 1000))
-    const { requests, errors } = await workspace(page)
-    const id = "c1b51fb1-23af-4cde-a227-b13db85a448d"
-    await page.getByRole("button", { name: "Performance output", exact: true }).click()
-    await expect(page.getByLabel("Run output", { exact: true })).toHaveText(optimizer.output)
-    const status = `unavailable (remote recovery exit status: 125: remote run directory missing: .spec-runs/run-${id} (run ${id}); it may never have started or may have been removed; verify the configured remote workspace)`
-    const missing = { ...detail, id, name: "ref_web", status, kind: "build" }
-    const conflict = `This repository has 3 active or unresolved conflicting run(s). Blocking run: "ref_web" (run ${id}, status: ${status}). Open Active runs and load its output to check remote status before retrying. Unavailable status does not prove completion.`
-    await page.route("**/api/performance", (route) => route.fulfill({ status: 409, json: { error: conflict } }))
-    await page.route("**/api/runs", (route) => route.fulfill({ json: [missing, ...blockers.slice(1)] }))
-    await page.route(`**/api/runs/${id}`, (route) => route.fulfill({ json: missing }))
-    const dialogs: string[] = []
-    page.on("dialog", async (dialog) => { dialogs.push(dialog.message()); await dialog.accept() })
-    const header = page.getByTitle("performance", { exact: true })
-    await header.click()
-    const form = page.getByRole("form", { name: "Performance builder", exact: true })
-    const project = form.getByRole("textbox", { name: "Project folder", exact: true })
-    await project.fill("team/project")
-    await form.getByRole("button", { name: "Run Gemma RL (built)", exact: true }).click()
-    await expect(form.getByRole("alert")).toHaveText(conflict)
-    await expect(project).toHaveValue("team/project")
-    await expect(header).toBeEnabled()
-    await expect(header).toHaveAttribute("aria-expanded", "true")
-    await expect(page.getByLabel("Run output", { exact: true })).toHaveText(optimizer.output)
-    await page.getByRole("button", { name: "Active runs", exact: true }).click()
-    await expect(inspector(page).getByRole("listitem")).toHaveCount(3)
-    await load(page, id)
-    await expect(inspector(page).getByLabel("Selected active run")).toContainText("still blocks the repository")
-    await expect(inspector(page)).toContainText("Remote output is unavailable")
-    await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(missing.output)
-    await inspector(page).getByRole("button", { name: "Check status", exact: true }).click()
-    await expect.poll(() => requests.filter((request) => request.path === `/api/runs/${id}`).length).toBe(2)
-    await expect(inspector(page).getByText("Checking remote status...", { exact: true })).toHaveCount(0)
-    await expect(inspector(page).getByRole("listitem")).toHaveCount(3)
-    await expect(inspector(page)).not.toContainText("terminal and no longer blocks")
-    await expect(inspector(page).getByRole("button", { name: "Stop run", exact: true })).toBeEnabled()
-    await inspector(page).getByRole("button", { name: "Close active runs", exact: true }).click()
-    await expect(project).toHaveValue("team/project")
-    await expect(form.getByRole("alert")).toHaveText(conflict)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    expect(requests.filter((request) => request.method !== "GET")).toEqual([{ path: "/api/performance", method: "POST" }])
-    expect(dialogs).toHaveLength(1)
     expect(errors).toEqual([])
   })
 }
@@ -371,7 +318,7 @@ test("refresh preserves selection and ignores reordered list and detail response
   await expect(inspector(page).getByRole("listitem")).toHaveCount(3)
 })
 
-test("inspection preserves editor, feedback, Performance inputs, and unrelated optimization associations", async ({ page }) => {
+test("inspection preserves editor, feedback, placeholder and unrelated file association", async ({ page }) => {
   const { requests, errors } = await workspace(page)
   // Keep this inspection test independent of the focused-sheet autosave timer.
   await page.clock.install()
@@ -382,8 +329,6 @@ test("inspection preserves editor, feedback, Performance inputs, and unrelated o
   await page.getByLabel("Feedback to build session").fill("Keep this feedback")
   await page.getByLabel("Follow output", { exact: true }).uncheck()
   await page.getByRole("button", { name: "Performance", exact: true }).click()
-  await page.getByRole("textbox", { name: "Project folder", exact: true }).fill("team/project")
-  await page.getByLabel("Use current editor as instructions", { exact: true }).check()
   await page.getByRole("button", { name: "Active runs", exact: true }).click()
   await load(page, "older-optimizer")
   await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(detail.output)
@@ -392,88 +337,15 @@ test("inspection preserves editor, feedback, Performance inputs, and unrelated o
   await expect(page.getByLabel("Run output", { exact: true })).toHaveText(fileRun.output)
   await expect(page.getByLabel("Feedback to build session")).toHaveValue("Keep this feedback")
   await expect(page.getByLabel("Follow output", { exact: true })).not.toBeChecked()
-  await expect(page.getByRole("textbox", { name: "Project folder", exact: true })).toHaveValue("team/project")
-  await expect(page.getByLabel("Use current editor as instructions", { exact: true })).toBeChecked()
-  await page.getByRole("button", { name: "Performance output", exact: true }).click()
-  await expect(page.getByLabel("Run output", { exact: true })).toHaveText(optimizer.output)
+  await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Replacement functionality is not configured.")
+  await expect(page.getByLabel("Run output", { exact: true })).toHaveText(fileRun.output)
   expect(requests.filter((request) => request.method !== "GET")).toEqual([])
   expect(errors).toEqual([])
 })
 
 for (const kind of ["file"] as const) {
-  test(`Performance remains independent while an unresolved exit 255 ${kind} run is inspected`, async ({ page }) => {
-    const width = kind === "file" ? 320 : 1440
-    await page.setViewportSize({ width, height: 900 })
-    await page.clock.install()
-    await page.clock.pauseAt(new Date(Date.now() + 1000))
-    const known = { ...(kind === "file" ? fileRun : optimizer), status: "failed (exit 255)", recoverable: true }
-    const { requests, errors } = await workspace(page, { [kind]: known })
-    const dialogs: string[] = []
-    page.on("dialog", async (dialog) => { dialogs.push(dialog.message()); await dialog.accept() })
-    await page.route("**/api/runs", (route) => route.fulfill({ json: [{ ...known, kind: kind === "file" ? "build" : "optimization" }] }))
-    if (kind === "file") await page.getByRole("tabpanel").getByRole("button", { name: /optimization/ }).click()
-    await expect(page.getByLabel("Run output", { exact: true })).toHaveText(known.output)
-    const header = page.getByRole("button", { name: "Performance", exact: true })
-    await expect(header).toBeEnabled()
-    await header.click()
-    const form = page.getByRole("form", { name: "Performance builder", exact: true })
-    await expect(form).toBeVisible()
-    await form.getByRole("textbox", { name: "Project folder", exact: true }).fill("team/project")
-    const availability = form.locator("#performance-availability")
-    await expect(availability).toContainText("Ready to run Gemma RL")
-    const blocking = form.getByRole("list", { name: "Performance blockers", exact: true })
-    await expect(blocking).toHaveCount(0)
-    const submit = form.getByRole("button", { name: "Run Gemma RL (built)", exact: true })
-    await expect(submit).toBeEnabled()
-    const inspect = page.getByRole("button", { name: "Active runs", exact: true })
-    for (const control of [availability, submit, inspect]) {
-      await control.scrollIntoViewIfNeeded()
-      const bounds = await control.boundingBox()
-      expect(bounds!.x).toBeGreaterThanOrEqual(0)
-      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width)
-    }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    expect(requests.filter((request) => request.method !== "GET")).toEqual([])
-    expect(dialogs).toEqual([])
-    await inspect.click()
-    await expect(inspector(page)).toBeVisible()
-    await expect(page.getByRole("button", { name: "Active runs", exact: true })).toHaveAttribute("aria-expanded", "true")
-    await load(page, known.id)
-    await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(known.output)
-    await expect(inspector(page)).toContainText("still blocks the repository")
-    await expect(submit).toBeEnabled()
-    await page.route(`**/api/runs/${known.id}`, (route) => route.fulfill({ status: 502, json: { error: "SSH unavailable" } }))
-    await inspector(page).getByRole("button", { name: "Check status", exact: true }).click()
-    await expect(inspector(page).getByRole("alert")).toContainText("SSH unavailable")
-    await expect(submit).toBeEnabled()
-    // An empty listing is not verified completion of the cached known run.
-    await page.route("**/api/runs", (route) => route.fulfill({ json: [] }))
-    await inspector(page).getByRole("button", { name: "Refresh list", exact: true }).click()
-    await expect(inspector(page)).toContainText("No active runs.")
-    await expect(blocking).toHaveCount(0)
-    await expect(submit).toBeEnabled()
-    const terminal = { ...known, status: "completed", recoverable: false, output: "Verified completion" }
-    await page.route(`**/api/runs/${known.id}`, (route) => route.fulfill({ json: terminal }))
-    await inspector(page).getByRole("button", { name: "Check status", exact: true }).click()
-    await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(terminal.output)
-    await expect(inspector(page)).toContainText("terminal and no longer blocks")
-    await expect(submit).toBeEnabled()
-    await expect(blocking.getByRole("listitem")).toHaveCount(0)
-    await expect(availability.filter({ hasText: "Pipeline launch is blocked by active or unresolved runs" })).toHaveCount(0)
-    await inspector(page).getByRole("button", { name: "Close active runs", exact: true }).click()
-    await expect(form.getByRole("textbox", { name: "Project folder", exact: true })).toHaveValue("team/project")
-    expect(requests.filter((request) => request.method !== "GET")).toEqual([])
-    expect(dialogs).toEqual([])
-    await page.route("**/api/performance", (route) => route.fulfill({ json: { id: optimizer.id } }))
-    await submit.click()
-    await expect.poll(() => requests.filter((request) => request.method !== "GET")).toEqual([{ path: "/api/performance", method: "POST" }])
-    expect(dialogs).toHaveLength(1)
-    expect(dialogs[0]).toContain("Run Gemma RL (built) for project team/project through its own fresh builder session?")
-    expect(errors).toEqual([])
-  })
-
   test(`terminal workspace polling survives a delayed recoverable ${kind} inspector response`, async ({ page }) => {
-    const known = { ...(kind === "file" ? fileRun : optimizer), status: "unknown", recoverable: true }
+    const known = { ...fileRun, status: "unknown", recoverable: true }
     const terminal = { ...known, status: "completed", recoverable: false, output: "Terminal workspace output" }
     const { errors } = await workspace(page, { [kind]: known })
     let releaseNormal!: () => void
@@ -487,18 +359,17 @@ for (const kind of ["file"] as const) {
     })
     await page.getByRole("tabpanel").getByRole("button", { name: /optimization/ }).click()
     await expect.poll(() => reads).toBe(1)
-    await page.getByRole("button", { name: kind === "file" ? /Current file:/ : "Performance output", exact: true }).click()
     await page.route("**/api/runs", (route) => route.fulfill({ json: [{ ...known, kind: kind === "file" ? "build" : "optimization" }] }))
     await page.getByRole("button", { name: "Active runs", exact: true }).click()
     await load(page, known.id)
     await expect.poll(() => reads).toBe(2)
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
     await page.getByRole("button", { name: "Performance", exact: true }).click()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
     releaseNormal()
     await expect(page.getByLabel("Run output", { exact: true })).toHaveText(terminal.output)
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
     // The inspector must reflect normal polling even while its own request is held.
     await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(terminal.output)
     await expect(inspector(page)).toContainText("terminal and no longer blocks")
@@ -513,13 +384,13 @@ for (const kind of ["file"] as const) {
     await expect(inspector(page)).toContainText("terminal and no longer blocks")
     await expect(inspector(page).getByRole("button", { name: "Stop run", exact: true })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
     await expect(page.getByRole("button", { name: "Save repo changes", exact: true })).toBeEnabled()
     expect(errors).toEqual([])
   })
 
   test(`terminal inspection clears only the matching known ${kind} pending flag`, async ({ page }) => {
-    const known = { ...(kind === "file" ? fileRun : optimizer), status: "unknown", recoverable: true }
+    const known = { ...fileRun, status: "unknown", recoverable: true }
     await workspace(page, { [kind]: known })
     let release!: () => void
     const held = new Promise<void>((resolve) => { release = resolve })
@@ -531,21 +402,18 @@ for (const kind of ["file"] as const) {
     await editor.fill("Still unsaved")
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
     await page.getByRole("button", { name: "Performance", exact: true }).click()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
     await page.route("**/api/runs", (route) => route.fulfill({ json: [{ ...known, kind: kind === "file" ? "build" : "optimization" }] }))
     await page.route(`**/api/runs/${known.id}`, (route) => route.fulfill({ json: { ...known, status: "completed", recoverable: false, output: "Terminal inspected output" } }))
     await page.getByRole("button", { name: "Active runs", exact: true }).click()
     await load(page, known.id)
     await expect(inspector(page)).toContainText("terminal and no longer blocks")
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
     await expect(page.getByRole("button", { name: "Save repo changes", exact: true })).toBeEnabled()
     release()
     await inspector(page).getByRole("button", { name: "Close active runs" }).click()
-    await page.getByRole("button", { name: kind === "file" ? /Current file:/ : "Performance output", exact: true }).click()
     await expect(page.getByLabel("Run output", { exact: true })).toHaveText("Terminal inspected output")
-    await page.getByRole("button", { name: kind === "file" ? "Performance output" : /Current file:/, exact: true }).click()
-    await expect(page.getByLabel("Run output", { exact: true })).toHaveText(kind === "file" ? optimizer.output : fileRun.output)
     await expect(editor).toHaveValue("Still unsaved")
   })
 }
@@ -561,7 +429,7 @@ test("closing aborts list and selected requests, preserves the normal output, an
     }
   })
   const { requests } = await workspace(page)
-  await page.getByRole("button", { name: "Performance output", exact: true }).click()
+  await page.getByRole("tabpanel").getByRole("button", { name: /optimization/ }).click()
   await page.getByRole("button", { name: "Active runs", exact: true }).click()
   await load(page)
   await expect(page.getByLabel("Active run output", { exact: true })).toHaveText(detail.output)
@@ -586,7 +454,7 @@ test("closing aborts list and selected requests, preserves the normal output, an
   await page.waitForTimeout(2800)
   expect(requests.filter((request) => request.path.startsWith("/api/runs"))).toHaveLength(count)
   await expect(inspector(page)).toHaveCount(0)
-  await expect(page.getByLabel("Run output", { exact: true })).toHaveText(optimizer.output)
+  await expect(page.getByLabel("Run output", { exact: true })).toHaveText(fileRun.output)
 })
 
 test("execution-disabled workspaces do not expose or fetch active runs", async ({ page }) => {

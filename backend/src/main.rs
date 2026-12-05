@@ -38,7 +38,6 @@ mod computeruse;
 mod feature_review;
 mod handoff;
 mod memory;
-mod project_search;
 mod queued_builds;
 mod realtime;
 mod recovery;
@@ -78,33 +77,9 @@ struct App {
     recovery_runs: Arc<recovery::RunGates>,
     // Serializes admission and latest-pointer changes, never polling or cancellation.
     recovery_gate: Arc<tokio::sync::Mutex<()>>,
-    performance_state: RunState,
-    performance: bool,
-    project_search_slots: Arc<tokio::sync::Semaphore>,
-}
-
-#[derive(Clone, Default)]
-struct RunState {
-    jobs: Arc<Mutex<Vec<Job>>>,
-    recovered: Arc<Mutex<bool>>,
-    recovery_runs: Arc<recovery::RunGates>,
-    recovery_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl App {
-    fn performance_app(&self) -> Self {
-        let mut app = self.clone();
-        app.jobs = self.performance_state.jobs.clone();
-        app.recovered = self.performance_state.recovered.clone();
-        app.recovery_runs = self.performance_state.recovery_runs.clone();
-        app.recovery_gate = self.performance_state.recovery_gate.clone();
-        app.performance = true;
-        if let Some(remote) = &mut app.remote {
-            remote.performance = true;
-        }
-        app
-    }
-
     fn ai_completion(&self) -> Option<Completion> {
         self.settings
             .completion()
@@ -193,7 +168,7 @@ struct Optimize {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Performance {
+struct ProjectOptimization {
     project: String,
     spec: Option<Optimize>,
 }
@@ -201,7 +176,7 @@ struct Performance {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum OptimizeRequest {
-    Performance(Performance),
+    Project(ProjectOptimization),
     Optimize(Optimize),
 }
 
@@ -227,8 +202,7 @@ enum RunInput {
     Approve(String),
     Adaptive(String),
     Optimize(Optimize),
-    ProjectOptimization(Performance),
-    Performance(Performance),
+    ProjectOptimization(ProjectOptimization),
 }
 
 const CONTINUE_RECOMMENDED: &str = "Use the recommended option from your last response and continue within the current stage. Builder feedback is not approval to integrate: continue planning, exploration, and preliminary tests or experiments only. If no recommended option was provided, explain what input is needed rather than guessing.";
@@ -457,7 +431,7 @@ async fn optimize(
     Json(input): Json<OptimizeRequest>,
 ) -> Result<Json<serde_json::Value>> {
     let spec = match &input {
-        OptimizeRequest::Performance(input) => {
+        OptimizeRequest::Project(input) => {
             if input.project.trim().is_empty()
                 || input.project.len() > 4096
                 || input.project.chars().any(char::is_control)
@@ -491,8 +465,7 @@ async fn optimize(
         }
     }
     let input = match input {
-        OptimizeRequest::Performance(input) if app.performance => RunInput::Performance(input),
-        OptimizeRequest::Performance(input) => RunInput::ProjectOptimization(input),
+        OptimizeRequest::Project(input) => RunInput::ProjectOptimization(input),
         OptimizeRequest::Optimize(input) => RunInput::Optimize(input),
     };
     start_run(app, input).await
@@ -500,21 +473,6 @@ async fn optimize(
 
 async fn latest_optimization(State(app): State<App>) -> Result<Json<Option<Output>>> {
     let Some(id) = recovery::latest_optimization(&app)? else {
-        return Ok(Json(None));
-    };
-    let Json(output) = output(State(app), Path(id)).await?;
-    Ok(Json(Some(output)))
-}
-
-async fn performance(
-    State(app): State<App>,
-    Json(input): Json<Performance>,
-) -> Result<Json<serde_json::Value>> {
-    optimize(State(app), Json(OptimizeRequest::Performance(input))).await
-}
-
-async fn latest_performance(State(app): State<App>) -> Result<Json<Option<Output>>> {
-    let Some(id) = recovery::latest(&app, "performance")? else {
         return Ok(Json(None));
     };
     let Json(output) = output(State(app), Path(id)).await?;
@@ -588,13 +546,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         _ => None,
     };
     // Capture once per admission; never persist credentials with the job or snapshot.
-    let performance = matches!(&input, RunInput::Performance(_));
     let project_optimization = matches!(&input, RunInput::ProjectOptimization(_));
-    let app = if performance {
-        app.performance_app()
-    } else {
-        app
-    };
     // The original fixed project pipelines do not use model-provider credentials.
     let profile = if project_optimization {
         None
@@ -672,8 +624,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         RunInput::Build(input) => input.handoff_mode,
         _ => handoff::Mode::Manual,
     };
-    let mut stage =
-        (!performance && !repository_save && !optimization).then(|| "builder".to_owned());
+    let mut stage = (!repository_save && !optimization).then(|| "builder".to_owned());
     let mut snapshot = None;
     let mut approved_handoff = None;
     let mut optimization_spec = String::new();
@@ -696,14 +647,6 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 include_str!("performance.py")
             );
             ("optimization".into(), snapshot, None)
-        }
-        RunInput::Performance(input) => {
-            optimization_spec = serde_json::to_string(&input).unwrap();
-            (
-                "performance".into(),
-                include_str!("performance-session.py").into(),
-                None,
-            )
         }
         RunInput::Optimize(input) => {
             optimization_spec = input.content;
@@ -750,7 +693,6 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                     || job.status != "completed"
                     || job.repository_save
                     || job.optimization
-                    || app.performance
                     || job.persistence_error.is_some()
                     || job.dirty
                 {
@@ -829,8 +771,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         let jobs = app.jobs.lock().unwrap();
         let mut blockers = jobs.iter().filter(|job| {
             (job.recover || job.attached)
-                && (performance
-                    || queued_parent.is_some()
+                && (queued_parent.is_some()
                     || repository_save
                     || optimization
                     || job.repository_save
@@ -945,7 +886,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             snapshot,
             build_result: None,
             approved_handoff,
-            memory: (!performance && !repository_save && !optimization).then(|| memory::Sweep {
+            memory: (!repository_save && !optimization).then(|| memory::Sweep {
                 started_at: Some(memory::now()),
                 finished_at: None,
                 parent_id: parent_id.clone().or_else(|| queued_parent.clone()),
@@ -978,9 +919,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         jobs.push(job);
     }
     // All operations use the same fixed adapter and durable output/status protocol.
-    let mode = if performance {
-        "performance"
-    } else if session_id.is_some() {
+    let mode = if session_id.is_some() {
         "continue"
     } else if repository_save {
         "repository-save"
@@ -999,7 +938,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             stage,
             handoff_bytes.len(),
         )
-    } else if performance || !profile_bytes.is_empty() {
+    } else if !profile_bytes.is_empty() {
         remote.execution_command(
             content.len(),
             &id,
@@ -1065,8 +1004,6 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 b"[started] Explicitly approved integration in a fresh session using the original spec snapshot and approved builder handoff.\n"
             } else if repository_save {
                 b"[started] remote repository save over SSH with the saved snapshot as context and the existing repository workflow. Output and logs only.\n"
-            } else if performance {
-                b"[started] Running built Gemma Reinforcement Learning in an independent Performance builder session for the explicit remote project. Stop run cancels this session only.\n"
             } else if project_optimization {
                 b"[started] Running dataset_pipe and model_pipeline for the explicit remote project. Stage metrics and artifact paths follow. Stop run cancels.\n"
             } else if optimization {
@@ -1183,9 +1120,7 @@ async fn active_runs(State(app): State<App>) -> Result<Json<Vec<ActiveRun>>> {
             id: job.id.clone(),
             name: job.name.clone(),
             status: job.status.clone(),
-            kind: if app.performance {
-                "performance"
-            } else if job.optimization {
+            kind: if job.optimization {
                 "optimization"
             } else if job.repository_save {
                 "repository-save"
@@ -1216,7 +1151,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
             .into_owned(),
         truncated: job.truncated,
         recoverable: job.recover || (job.stage.is_some() && job.attached),
-        continuable: !app.performance && !job.repository_save && !job.optimization,
+        continuable: !job.repository_save && !job.optimization,
         stage: job.stage.clone(),
         report: workflow::report(job),
         approvable: workflow::approvable(&app, job)?,
@@ -1283,7 +1218,6 @@ async fn output_log(
     let terminal = status != "running" && !status.starts_with("unknown");
     let observed_at = memory::now();
     let session_id = if terminal
-        && !app.performance
         && !job.repository_save
         && !job.optimization
         && job
@@ -1312,13 +1246,11 @@ async fn output_log(
                 cached.status = status.clone();
                 cached.build_result = result;
             }
-            if !app.performance {
-                memory::capture(cached, &bytes, truncated);
-                if let Some(memory) = &mut cached.memory {
-                    memory.finished_at.get_or_insert(observed_at);
-                    if session_id.is_some() {
-                        memory.session_id = session_id;
-                    }
+            memory::capture(cached, &bytes, truncated);
+            if let Some(memory) = &mut cached.memory {
+                memory.finished_at.get_or_insert(observed_at);
+                if session_id.is_some() {
+                    memory.session_id = session_id;
                 }
             }
             cached.recover = false;
@@ -1450,15 +1382,6 @@ async fn retained_log(
 }
 
 fn router(app: App) -> Router {
-    let performance = Router::new()
-        .route(
-            "/api/performance",
-            get(latest_performance).post(performance),
-        )
-        .route("/api/performance/runs", get(active_runs))
-        .route("/api/performance/runs/{id}", get(output))
-        .route("/api/performance/runs/{id}/cancel", post(cancel))
-        .with_state(app.performance_app());
     Router::new()
         .route("/api/computeruse", get(computeruse::status))
         .route("/api/computeruse/file", get(computeruse::file))
@@ -1558,10 +1481,6 @@ fn router(app: App) -> Router {
             post(queued_builds::enqueue).delete(queued_builds::delete),
         )
         .route("/api/optimize", get(latest_optimization).post(optimize))
-        .route(
-            "/api/projects/search",
-            post(project_search::search).layer(DefaultBodyLimit::max(1024)),
-        )
         .route("/api/repository", get(repository))
         .route("/api/repository/save", post(repository_save))
         .route("/api/runs/{id}", get(output))
@@ -1569,7 +1488,6 @@ fn router(app: App) -> Router {
         .route("/api/runs/{id}/continue", post(continue_recommended))
         .route("/api/runs/{id}/approve", post(approve))
         .route("/api/runs/{id}/handoff/pause", post(handoff::pause))
-        .merge(performance)
         .layer(DefaultBodyLimit::max(MAX_FILE * 6 + 1024))
         .route_layer(middleware::from_fn_with_state(app.clone(), authenticate))
         .with_state(app)
@@ -1577,7 +1495,7 @@ fn router(app: App) -> Router {
 
 async fn detach_and_wait(app: &App) {
     tokio::join!(computeruse::shutdown(app), async {
-        let groups = [&app.jobs, &app.performance_state.jobs];
+        let groups = [&app.jobs];
         for jobs in groups {
             for job in jobs.lock().unwrap().iter() {
                 // Server shutdown is not a user request to cancel remote work.
@@ -1677,9 +1595,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         recovered: Arc::new(Mutex::new(false)),
         recovery_runs: Arc::default(),
         recovery_gate: Arc::new(tokio::sync::Mutex::new(())),
-        performance_state: RunState::default(),
-        performance: false,
-        project_search_slots: Arc::new(tokio::sync::Semaphore::new(1)),
     };
     let port: u16 = std::env::var("SPEC_PORT")
         .unwrap_or_else(|_| "4780".into())
@@ -1712,7 +1627,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let queue_worker = queued_builds::spawn(app.clone());
     let server = router(app.clone())
-        .fallback_service(ServeDir::new(ui))
+        .fallback(move |request: Request| {
+            let ui = ui.clone();
+            async move {
+                // Unknown APIs are not static files (nor method-not-allowed UI requests).
+                if request.uri().path().starts_with("/api/") {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                match ServeDir::new(ui).try_call(request).await {
+                    Ok(response) => response.into_response(),
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
+        })
         .layer(middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response = next.run(request).await;

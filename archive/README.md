@@ -4,6 +4,8 @@ Captured 2026-10-05 for the review and Rust + Vite rewrite. Files are copied fro
 
 ## Contents
 
+- [`performance/`](performance/README.md): separately captured retired Performance launcher and project search, with pre-edit shared integrations and its own integrity manifest.
+
 - `specific/`: customized Kibi Rust source, Cargo manifests/lockfile, syntax definitions, Python completion/ranking helpers, tests, portable shell integration/build launchers, installer, primary documentation, and license notices. Original source: `/home/opencode/final_spec/specific`, remote https://github.com/AI10xDev/specific.
 - `shell/spec.bash`: only the active `spec()` function extracted from the interactive shell; unrelated aliases and startup configuration are excluded.
 - `shell/spec-launcher.bash`: source of the executable targeted by `/home/opencode/.local/bin/spec`, originally `/home/opencode/nextweb/tools/eval/spec`.

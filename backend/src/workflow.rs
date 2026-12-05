@@ -45,8 +45,7 @@ pub(super) fn approvable(app: &App, job: &Job) -> Result<bool> {
 // Shared durable readiness; semantic input blockers are applied separately so
 // the adaptive decision can explain needs_input rather than merely stale admission.
 pub(super) fn ready(app: &App, job: &Job) -> Result<bool> {
-    if app.performance
-        || job.stage.as_deref() != Some("builder")
+    if job.stage.as_deref() != Some("builder")
         || job.attached
         || job.recover
         || job.persistence_error.is_some()

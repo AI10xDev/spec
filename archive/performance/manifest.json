@@ -1,0 +1,221 @@
+{
+  "base_revision": "2258f924386ceee2afa3596ef8efa6d1d68a9382",
+  "repository": "https://github.com/AI10xDev/spec.git",
+  "files": [
+    {
+      "path": "backend/src/performance-session.py",
+      "kind": "dedicated",
+      "sha256": "ce8013488777d3de7826d9593a77afa3181078af2c22ccca57703fe5938f9ff5"
+    },
+    {
+      "path": "backend/src/performance_session_test.py",
+      "kind": "dedicated",
+      "sha256": "efe46a160ea3428a4c0f41730163e3408485f35401eafff8c69456a373f193ba"
+    },
+    {
+      "path": "backend/src/performance_tests.rs",
+      "kind": "dedicated",
+      "sha256": "5c65b8d39ba41fa310cba31e84178474e80287acdec9641c309d59dc31797ef7"
+    },
+    {
+      "path": "backend/src/project_search.rs",
+      "kind": "dedicated",
+      "sha256": "0e10ec6a118227537086318258ea18d93437642fc89e9a490963de1c08bda65a"
+    },
+    {
+      "path": "backend/src/project-search.py",
+      "kind": "dedicated",
+      "sha256": "bb22e5eb99207651a791e7b02413273512f2c09a7d9d71feb253828dd31e54bd"
+    },
+    {
+      "path": "backend/src/project_search_test.py",
+      "kind": "dedicated",
+      "sha256": "b4defd576d4d69969e101df8e6f93e04f6090c9a7864df58a49945f39e34f4e3"
+    },
+    {
+      "path": "frontend/src/project-picker.tsx",
+      "kind": "dedicated",
+      "sha256": "15ea2844b448ae2afb8872973892a99fb8cf65bd6c3854e1dd9da914fb4abde4"
+    },
+    {
+      "path": "frontend/e2e/optimize.spec.ts",
+      "kind": "dedicated",
+      "sha256": "9a3b78df6f335922455fb819e71e3ba0d5c6efef4670a2d96a680ff83d7d11d3"
+    },
+    {
+      "path": "frontend/src/main.tsx",
+      "kind": "shared-context",
+      "sha256": "a8dcf96f26be6d762c44a491a7f9f825dac9146b7365061ae8499a5ebd858892"
+    },
+    {
+      "path": "frontend/src/style.css",
+      "kind": "shared-context",
+      "sha256": "0b4456fbbfca952039116a33e44769c571191fad6dc72ca36b10111122b508cc"
+    },
+    {
+      "path": "frontend/e2e/editor-chat.spec.ts",
+      "kind": "shared-context",
+      "sha256": "475c899d32586a8745425678858311280c60b30c14d8e268c5c7727fc9f4d3aa"
+    },
+    {
+      "path": "backend/src/main.rs",
+      "kind": "shared-context",
+      "sha256": "3f79bf8b22184476754f051230d512d0b63467d564ef6fb47146911daf5f7280"
+    },
+    {
+      "path": "backend/src/remote.rs",
+      "kind": "shared-context",
+      "sha256": "990d629b60318fb7aa9c116be2e50a5bc3ea77e70f40576fa6f21ce73c985cf1"
+    },
+    {
+      "path": "backend/src/remote-build.bash",
+      "kind": "shared-context",
+      "sha256": "a17ef490e859b0537343dcae881a77d35a5b9bd6206287218d4a6cc23eb0263a"
+    },
+    {
+      "path": "backend/src/remote-alias.bash",
+      "kind": "shared-context",
+      "sha256": "d5ef943311c23dc5b9c4e4881aa9785a6402c3274bd7972025d16097c0bc1331"
+    },
+    {
+      "path": "backend/src/remote-supervisor.bash",
+      "kind": "shared-context",
+      "sha256": "a8d4511bac3e79cfa83dc955aeae89f8bf9f19b7bf0828bfd8b0f19d3675cb60"
+    },
+    {
+      "path": "backend/src/remote-provider.bash",
+      "kind": "shared-context",
+      "sha256": "122fd59c84f156d0d27024613f144ad10013466b28050e9fd34ef325d7469ce1"
+    },
+    {
+      "path": "backend/src/recovery.rs",
+      "kind": "shared-context",
+      "sha256": "de4c28cb3121192edb64418e4e764ca80f368367b261179ebb4ee12ff496d66c"
+    },
+    {
+      "path": "backend/src/memory.rs",
+      "kind": "shared-context",
+      "sha256": "c4dbc1f8e93c7eb64d3f4615538f1bb94eb3e2fddf50a76ab85efa64e4636e26"
+    },
+    {
+      "path": "backend/src/workflow.rs",
+      "kind": "shared-context",
+      "sha256": "81730c6aaeec347a9dc707cd8cf68b267ccfecfad0e9d7d058ad062e89726e1c"
+    },
+    {
+      "path": "backend/src/tests.rs",
+      "kind": "shared-context",
+      "sha256": "ee6b779334918dd49ceb8fc8df78adae89a1f9c4edb0f4bdb3b25108b6002528"
+    },
+    {
+      "path": "backend/src/remote_tests.rs",
+      "kind": "shared-context",
+      "sha256": "4d7050fa974f79c66eff60db8726610a3e521270166ff52f9c6186718185bfe9"
+    },
+    {
+      "path": "backend/src/memory_tests.rs",
+      "kind": "shared-context",
+      "sha256": "e6cac3880b30846c28ef483e13e4a74dccb0d6f481ab9fb0a472360a05dc27b8"
+    },
+    {
+      "path": "backend/src/queued_builds.rs",
+      "kind": "shared-context",
+      "sha256": "18aa052a1face4b221f770c4c6349b0a1f266d3121d141294136cb678d7f1e91"
+    },
+    {
+      "path": "backend/src/handoff.rs",
+      "kind": "shared-context",
+      "sha256": "2f215dc5ff1b66f3f178c36031052d52ef8fbebc4b1392abe325985ec871734c"
+    },
+    {
+      "path": "PERFORMANCE.md",
+      "kind": "shared-context",
+      "sha256": "53b8544c774220d2932d57586f6f95db7bb0f1d90029e410358bc58415d84ce7"
+    },
+    {
+      "path": "README.md",
+      "kind": "shared-context",
+      "sha256": "2384cd0e308ea81b60f7e563364007778fa5a484512e1d718dfb72c39396f908"
+    },
+    {
+      "path": "LICENSE",
+      "kind": "shared-context",
+      "sha256": "74237ed419260e1606c3d898efc258f3d11913c8b28631b1943cb8476c32af61"
+    },
+    {
+      "path": "NOTICE",
+      "kind": "shared-context",
+      "sha256": "713c3243375d9ecaa9f10e2e2f32bbba11c221aaf524007b928066d8ea7ae3af"
+    },
+    {
+      "path": "backend/src/computeruse_tests.rs",
+      "kind": "shared-context",
+      "sha256": "5982939b6b4593ed207302a576f16779ec4db59b2eb283fe72e4614efa69c217"
+    },
+    {
+      "path": "backend/src/optimization_tests.rs",
+      "kind": "shared-context",
+      "sha256": "deb615a197ca04b41307a72e6cde2392df1e6d463c3c509832952efaa907d231"
+    },
+    {
+      "path": "backend/src/continuation_remote_tests.rs",
+      "kind": "shared-context",
+      "sha256": "5e0c0e5737e1f10aed00ee4281b9cba24416e0846f0390bf9c6bfd243c4414cd"
+    },
+    {
+      "path": "frontend/e2e/active-runs.spec.ts",
+      "kind": "shared-context",
+      "sha256": "554301c0fec0bcfda00b6969e4e4c1d36331dbb07d2eedd6d69bb0cfd50fc76a"
+    },
+    {
+      "path": "frontend/e2e/execution.spec.ts",
+      "kind": "shared-context",
+      "sha256": "30561bd006473690ccd714f4c7a8cb43ede4edf07651e5ab675d2f1f48718a37"
+    },
+    {
+      "path": "frontend/e2e/workspace.spec.ts",
+      "kind": "shared-context",
+      "sha256": "f7e9e288ffe36ab6612d970c82d7b082765822008e6b3e37f22e1b92ddd87957"
+    },
+    {
+      "path": "frontend/e2e/continuation.spec.ts",
+      "kind": "shared-context",
+      "sha256": "642c6bddb6d5251039e789fc6794c9adb765c6d9f0e4ff2d91648dafc3b0579a"
+    },
+    {
+      "path": "frontend/e2e/settings.spec.ts",
+      "kind": "shared-context",
+      "sha256": "d93e39ba2c50a2dd527ab6aef153294837385ad81cd23293439ef9c113001db8"
+    },
+    {
+      "path": "backend/src/optimize_test.py",
+      "kind": "shared-context",
+      "sha256": "f9471290a7f91767f6dcc85ec694cdb86130a42121ab4b0c1b305390270480e9"
+    },
+    {
+      "path": "frontend/e2e/feature-review.spec.ts",
+      "kind": "shared-context",
+      "sha256": "c11e3c2eaa8d0481fb4e8a52e2a25791aa5e4b526e02a60097ab37398b8e54fa"
+    },
+    {
+      "path": "frontend/e2e/review-workspace.spec.ts",
+      "kind": "shared-context",
+      "sha256": "e016f26a289f654717457aff1776f66c0bb4e1e18efa5912b72c9075f64ddbce"
+    },
+    {
+      "path": "REFERENCE.md",
+      "kind": "shared-context",
+      "sha256": "77e7dfd9d005c464e853be1b776d37fea3f2f2989d0b57cdb9fa1a68df8792d3"
+    },
+    {
+      "path": "docs/FEATURE_REVIEW.md",
+      "kind": "shared-context",
+      "sha256": "a2eefd5009a38e7f0cc9408a8184c58dfe7a493b83071ae672f49c84751b6fc7"
+    },
+    {
+      "path": "docs/FEATURES.md",
+      "kind": "shared-context",
+      "sha256": "730858ef76f6051d8b9356b8cf4342b443569017665df6742d37543dbb21bb7f"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import "./retirement-guard"
 import { test, expect, type BrowserContext, type Page } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 
@@ -31,8 +32,8 @@ async function fixture(context: BrowserContext, page: Page, options: { execution
         ? route.fulfill({ status: 503, json: { error: "Mock log unavailable" } })
         : route.fulfill({ json: null })
     }
-    if (path === `/api/files/${name}/run` || path === "/api/performance") return route.fulfill({ json: null })
-    if (path === "/api/performance/runs" || path === "/api/queued-builds") return route.fulfill({ json: [] })
+    if (path === `/api/files/${name}/run`) return route.fulfill({ json: null })
+    if (path === "/api/queued-builds") return route.fulfill({ json: [] })
     if (path === "/api/repository") return route.fulfill({ json: { connected: false, dirty: false, directory: null, model: "fixture" } })
     if (path === "/api/completions") return route.fulfill({ json: { suffix: " next" } })
     if (path === "/api/chat") {
@@ -302,9 +303,9 @@ for (const width of [1440, 320]) {
   })
 }
 
-test("chat launches from Performance view, reuses its popup and focuses the composer without side effects", async ({ page, context }) => {
+test("chat launches beside the Performance placeholder, reuses its popup and focuses the composer without side effects", async ({ page, context }) => {
   const state = await fixture(context, page, { execution: true })
-  await page.getByRole("button", { name: "Performance output", exact: true }).click()
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
   const chat = await openChat(page)
   await expect(chat.getByRole("textbox", { name: "Your question" })).toBeFocused()
   await expect(chat.getByRole("heading", { name, exact: true })).toBeVisible()

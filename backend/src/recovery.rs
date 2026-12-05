@@ -28,11 +28,7 @@ pub(super) fn valid_id(id: &str) -> Result<()> {
 // Anchor all subsequent access to the opened directory, not a re-resolved path.
 // The workspace is already protected by the server's exclusive lock.
 pub(super) fn directory(app: &App, create: bool) -> Result<File> {
-    let path = app.root.join(if app.performance {
-        ".performance-output"
-    } else {
-        ".spec-output"
-    });
+    let path = app.root.join(".spec-output");
     if create {
         match fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => {
@@ -115,10 +111,8 @@ pub(super) fn persist(app: &App, job: &Job) -> Result<()> {
     Ok(())
 }
 
-fn latest_name(app: &App, name: &str, optimization: bool) -> String {
-    if app.performance {
-        "latest-performance".into()
-    } else if optimization {
+fn latest_name(name: &str, optimization: bool) -> String {
+    if optimization {
         "latest-optimization".into()
     } else {
         // Preserve the pointer names of existing regular-file runs.
@@ -129,7 +123,7 @@ fn latest_name(app: &App, name: &str, optimization: bool) -> String {
 pub(super) fn set_latest(app: &App, job: &Job) -> Result<()> {
     atomic(
         &directory(app, true)?,
-        &latest_name(app, &job.name, job.optimization),
+        &latest_name(&job.name, job.optimization),
         job.id.as_bytes(),
     )
 }
@@ -147,7 +141,7 @@ fn latest_run(app: &App, name: &str, optimization: bool) -> Result<Option<String
     let result = (|| {
         bytes(
             &directory(app, false)?,
-            &latest_name(app, name, optimization),
+            &latest_name(name, optimization),
             36,
         )
     })();
@@ -260,10 +254,8 @@ pub(super) fn checkpoint(app: &App, id: &str) {
     if let Some(job) = jobs.iter_mut().find(|job| job.id == id)
         && job.dirty
     {
-        if !app.performance {
-            let bytes: Vec<_> = job.output.iter().copied().collect();
-            memory::capture(job, &bytes, job.truncated);
-        }
+        let bytes: Vec<_> = job.output.iter().copied().collect();
+        memory::capture(job, &bytes, job.truncated);
         match persist(app, job) {
             Ok(()) => {
                 job.dirty = false;
@@ -352,7 +344,6 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
     let observed_at = memory::now();
     let needs_session = app.jobs.lock().unwrap().iter().any(|job| {
         job.id == id
-            && !app.performance
             && !job.repository_save
             && !job.optimization
             && job
@@ -391,9 +382,7 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
                 job.build_result = Some(result);
                 job.dirty = true;
             }
-            if !app.performance {
-                memory::capture(job, &bytes, truncated);
-            }
+            memory::capture(job, &bytes, truncated);
             job.recover = status == "running" || status.starts_with("unknown");
             job.status = status;
             job.output = bytes.into();

@@ -31,7 +31,7 @@ handoff or stop the linked Integrator once started. See
 | Share instructions with local computeruse | Configure the opt-in [shared-file bridge](docs/COMPUTERUSE.md), then use the editor's Computeruse toggle. |
 | Write clearer tasks | Use the [everyday examples](#everyday-examples). |
 | Understand every setting | Read [Installation](docs/INSTALLATION.md) and the [configuration reference](REFERENCE.md#configuration). |
-| Compare repository features | Use **Feature review** beside **Performance output** for cited PDF and Markdown reports. See [scope and Azure image setup](docs/FEATURE_REVIEW.md). |
+| Compare repository features | Use **Feature review** in **Output & logs** for cited PDF and Markdown reports. See [scope and Azure image setup](docs/FEATURE_REVIEW.md). |
 | Research a question on the web | Use **Deep research** beside the editor's **Saved/Unsaved** badge for a read-only Exa report and Markdown download. Configure the key and preferences in **Settings → Exa Deep Search** (or server-side `EXA_API_KEY`); see [privacy, limits and setup](docs/DEEP_RESEARCH.md). |
 
 ## Install And Open Spec
@@ -267,7 +267,7 @@ Report the changed files, test commands and results, and anything not checked.
 ### Save, Run, Or Continue?
 
 Use **Download output PDF** in **Output & logs** to download the selected session's
-available logs, including retained runs or Performance output. It also works in
+available logs, including retained runs. It also works in
 the maximized output window. The PDF captures a snapshot at click time with the
 run ID, status, export time, and warnings for incomplete or truncated output; it
 does not fetch missing history or include editor text or unsent follow-ups.
@@ -413,3 +413,10 @@ For more detail, see [Development workflows](docs/WORKFLOWS.md), the
 
 Need help installing or using Spec? Visit [00z.ai](https://00z.ai) for direct
 support.
+
+## Performance button
+
+Performance is now a local replacement placeholder: click to open, Close or Escape
+to dismiss. It makes no requests and starts no work. The previous Gemma launcher
+and project search are retired; see [retirement and legacy optimizer](PERFORMANCE.md)
+and the [source archive](archive/performance/README.md).

@@ -51,7 +51,7 @@ upgraded. Host installation is explicit and separate from installing Spec; see
 - **History-aware planning:** initial builds, continuations, and prose optimization agents are instructed to read relevant previous `.out` spec outputs before planning. They reconcile completed features/refactors and validation evidence with the current code, avoid repeating confirmed work, and flag missing or uncertain evidence. This is an agent-driven review using file tools, not a completion flag inferred from a successful run; snapshots and completion markers remain unchanged.
 - **Structured build memory:** each admitted build or continuation has a separate sweep record with job/session/parent keys, spec revision, observation times, and agent-reported changes, reasons, checks, and unresolved work. Read previous jobs through the authenticated [memory GraphQL API](docs/BUILD_MEMORY.md); agent claims remain separate from verified operational status.
 - **Analytics:** select a saved spec's `.out` report for read-only metric charts and optional validated `.eval` checks, with missing-report and incomplete-evidence warnings. See the [format and limitations](docs/ANALYTICS.md); local snapshots have no verified terminal status.
-- **Performance:** runs the existing built Gemma RL workflow through a fresh builder session for a remote project folder. Optional unsaved editor instructions accept any filename extension. Admission, recoverable output, and cancellation are independent of spec runs. See [performance](#performance) below.
+- **Performance:** local replacement placeholder only; no requests or workload. The retired launcher and project search are [archived](archive/performance/README.md).
 - **Save repo changes:** shown only when the configured remote directory belongs to a Git worktree with uncommitted changes. Uses the saved AI profile (or `azure/gpt-6-sol` fallback), the existing repository workflow, and the saved spec as context.
 - **Recoverable output:** reopening a saved spec restores its latest build output after browser or server restart, without rerunning the build.
 - **Separate session chat:** ask about the current nohup output, written spec, or general topics in a dedicated browser window, without adding chat to the editor/output panes.
@@ -111,7 +111,7 @@ Storage credentials are separate from AI settings and build handoffs. They persi
 
 ### Remote staged execution (local web server)
 
-The **browser, Rust web backend, and editable workspace run on your local computer**. **Save & run**, approval and continuation invoke the configured staged runner directly over SSH. **Performance** starts its own separate remote builder session for the built Gemma RL workflow. Repository-save and Optimize also retain their separate behavior. No remote web backend, HTTP port forwarding, or remote frontend build is needed.
+The **browser, Rust web backend, and editable workspace run on your local computer**. **Save & run**, approval and continuation invoke the configured staged runner directly over SSH. **Performance** is a local replacement placeholder and does not execute work. Repository-save and Optimize also retain their separate behavior. No remote web backend, HTTP port forwarding, or remote frontend build is needed.
 
 `./run.sh` configures remote execution automatically using the defaults above. To choose another host and directory, start the app on your **local computer** like this:
 
@@ -193,7 +193,7 @@ counts as potentially stale. A successful CLI exit alone never fills the bar.
 Likewise, 100% reported tasks does not mark a running process complete: the build's
 status must independently reach `completed` before the UI says the stage run completed.
 New runs and continuations start fresh, and switching files follows that file's
-run. Retained historical views, repository-save jobs, and Performance output do
+run. Retained historical views, repository-save jobs, and legacy optimization output do
 not display this build-task bar. Reduced-motion and forced-colors settings are
 supported, with textual counts and accessible progress values.
 
@@ -277,8 +277,8 @@ an execution deadline. Use provider quotas and OS/IAM isolation for hard limits.
 See [runtime policy](docs/SUPERVISED_BUILDS.md#runtime-policy).
 
 Repository-save still uses the trusted `spec build` alias/function and its existing
-auto flags, not this stage transition. Optimize and Performance remain separate
-and do not source the build alias file. Do not resolve a legacy `spec` launcher to
+auto flags, not this stage transition. Optimize remains separate
+and does not source the build alias file. Do not resolve a legacy `spec` launcher to
 this Rust web-server binary. Archived scripts are provenance, not deployed config.
 
 #### Sessions and cancellation
@@ -408,24 +408,17 @@ to the runner, not spec text in shell command syntax.
 
 ### Performance
 
-Click **Performance**, enter a project folder relative to `SPEC_SSH_WORKSPACE` (or an absolute execution-host path), and click **Run Gemma RL (built)**. No editor tab or prior spec session is required, but the workflow and its prerequisites must already exist. Check **Use current editor as instructions** to include unsaved builder instructions without saving locally. Prose, JSON, and any filename extension are accepted.
-
-To find a folder by name, enter a name fragment and click **Search with Explore**,
-then choose a path from **Matching projects**. Search covers up to three directory
-levels below the remote workspace's parent, excluding hidden/dependency/build
-directories and symlinks. The Explore agent ranks a bounded directory-name
-inventory with all tools denied; only names/paths, not file contents, reach the
-configured model. Search is explicit and may incur model costs. Selection fills
-the path without starting a run. See [project name search](PERFORMANCE.md#project-name-search)
-for scope, limits, configuration and privacy details.
-
-The fresh builder session inspects the selected project's existing documentation and configuration to run the built Gemma RL implementation, not the distillation pipeline. It is instructed not to rebuild, download models/data, fabricate data or evaluators, or substitute synthetic results. Missing prerequisites must be reported honestly. This is trusted tool execution, not a sandbox: it can write artifacts and incur compute/provider costs. See [PERFORMANCE.md](PERFORMANCE.md).
-
-**Performance output** shows session logs and reported measurements. **Recover latest Performance** restores its latest session; **Stop run** there cancels only that Performance session. Its own active/unresolved runs and unavailable status block duplicate Performance launches. Spec runs, including unknown or missing-directory `ref_web` runs, remain in **Active runs** and do not block Performance. Performance requests do not unlock or take over spec saving, autosave, continuation, or cancellation guards. Isolation is lifecycle bookkeeping, not protection against two authorized workflows modifying the same remote files.
+The header button opens a local placeholder with Close/Escape focus return.
+The former Gemma launcher, polling/recovery/output controls, project search and
+`/api/performance*` / `/api/projects/search` endpoints are retired. No network
+request or workflow is attached to the replacement-ready typed click callback.
+Source and tests are preserved in [archive/performance](archive/performance/README.md).
+Historical sessions are not stopped or deleted; unresolved-job conflict guards
+remain in force. See [retirement and operator limits](PERFORMANCE.md).
 
 ### Optimization
 
-The shipped recursive optimizer remains available through its standalone CLI and the existing authenticated `POST /api/optimize` request shape `{"name":"instructions.md","content":"..."}`. It is separate from the button's `POST /api/performance` request. The spec name no longer needs an extension. Content is uploaded to a unique private file under the remote host's `~/projects/`; no local save occurs. Discovery still uses recorded build invocation metadata and narrowly supported nohup history, with a legacy fallback; it can select a project outside `SPEC_SSH_WORKSPACE`. Missing or ambiguous targets fail with diagnostics instead of inventing objectives.
+The shipped recursive optimizer remains available through its standalone CLI and the existing authenticated `POST /api/optimize` request shape `{"name":"instructions.md","content":"..."}`. It is independent of the retired Performance button. The spec name no longer needs an extension. Content is uploaded to a unique private file under the remote host's `~/projects/`; no local save occurs. Discovery still uses recorded build invocation metadata and narrowly supported nohup history, with a legacy fallback; it can select a project outside `SPEC_SSH_WORKSPACE`. Missing or ambiguous targets fail with diagnostics instead of inventing objectives.
 
 The optimizer receives the uploaded spec's **absolute remote path** and loads it directly, without searching the discovered project root. The discovered build project remains the execution directory. No project objectives or benchmarks are bundled. See [OPTIMIZE.md](OPTIMIZE.md) for complete discovery rules, schema, and examples.
 
@@ -477,7 +470,7 @@ If its control channel has already closed, inspection, cancellation and admissio
 fall back to authoritative remote recovery instead of treating it as perpetually
 attached. A closed local channel alone never proves the remote run finished.
 
-Legacy Optimization retains its persisted latest-run association at `GET /api/optimize` and its `/api/runs/{id}` output/cancellation endpoints. Its unresolved runs can still be inspected in **Active runs**; the **Performance output** selector does not read or replace that association. Optimization cannot use **Use recommended & continue**. Legacy spec/optimization admission guards remain separate from Performance, while local editing and saving remain available after submission.
+Legacy Optimization retains its persisted latest-run association at `GET /api/optimize` and its `/api/runs/{id}` output/cancellation endpoints. Its unresolved runs can still be inspected in **Active runs**. Optimization cannot use **Use recommended & continue**. Legacy spec/optimization admission guards remain intact, while local editing and saving remain available after submission.
 
 Timestamped reports include baselines, iteration scores, signed and cumulative gains, marginal differences, stability streaks, and convergence/failure/interruption. Prose mode also reports planning, builder results, tool calls, validation, and step summaries. Full diagnostics remain in remote `progress.log`, `report.jsonl`, and bounded `commands.log` files. The browser retains the latest 256 KiB, and recovery reads a bounded latest-256-KiB tail. Like builds and repository saves, optimization has no overall supervisor runtime limit or UI attachment deadline and receives supervisor keep-alives every 60 seconds; these indicate process liveness, not model progress. Unlike ordinary builds, optimization output remains uncapped; report-bearing run directories are excluded from automatic seven-day pruning. Budget storage and remove finished reports manually.
 

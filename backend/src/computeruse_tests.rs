@@ -762,7 +762,7 @@ async fn computeruse_inflight_run_shutdown_and_disconnected_waiter_are_ordered()
         }
         let shutdown = if closing {
             let mut controls = Vec::new();
-            for jobs in [&state.jobs, &state.performance_state.jobs] {
+            for jobs in [&state.jobs] {
                 let (stop, control) = watch::channel(RunControl::Running);
                 jobs.lock().unwrap().push(Job {
                     id: "normal".into(),

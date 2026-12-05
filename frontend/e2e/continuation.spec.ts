@@ -1,3 +1,4 @@
+import "./retirement-guard"
 import { test, expect } from "@playwright/test"
 import type { Page } from "@playwright/test"
 import { spawn } from "node:child_process"
@@ -68,8 +69,6 @@ async function workspace(page: Page, output: (Output & { continuable?: boolean }
     if (pathname === "/api/config") return route.fulfill({ json: { execution, completion: false, chat: false, realtime: false, azureRealtime: false } })
     if (pathname === "/api/files") return route.fulfill({ json: ["first.md", "second.md"].map((name) => ({ name, modified: 0, bytes: 10 })) })
     if (pathname === "/api/repository") return route.fulfill({ json: { connected: true, dirty: true, directory: "/fixture", model: "fixture-model" } })
-    if (pathname === "/api/performance") return route.fulfill({ json: null })
-    if (pathname === "/api/performance/runs") return route.fulfill({ json: [] })
     if (pathname === "/api/queued-builds") return route.fulfill({ json: [] })
     for (const name of ["first.md", "second.md"]) {
       if (pathname === `/api/files/${name}`) return route.fulfill({ json: { name, content: `Saved ${name}`, revision: "revision-1" } })
@@ -571,7 +570,7 @@ test("session PDF handles missing output and allows retry after a download error
   expect(errors).toEqual([])
 })
 
-test("session PDF exports retained and Performance output rather than the associated spec run", async ({ page }) => {
+test("session PDF exports retained output rather than the associated spec run", async ({ page }) => {
   const { writes, errors } = await workspace(page)
   const historical = { ...completed, id: "retained-id", output: "Retained snapshot logs", truncated: true }
   await page.route("**/api/files/first.md/retained-runs", route => route.fulfill({ json: { runs: [{ id: historical.id, modified: 1 }], truncated: false } }))
@@ -587,14 +586,6 @@ test("session PDF exports retained and Performance output rather than the associ
   expect(content).toContain(historical.output)
   expect(content).toContain("Older output was truncated")
   expect(content).not.toContain(completed.output)
-  await page.route("**/api/performance", route => route.fulfill({ json: { ...completed, id: "performance-id", name: "Performance", output: "Performance snapshot logs" } }))
-  await page.getByRole("button", { name: "Performance output", exact: true }).click()
-  await expect(page.getByLabel("Run output")).toHaveText("Performance snapshot logs")
-  const performanceDownload = page.waitForEvent("download")
-  await page.getByRole("button", { name: "Download output PDF", exact: true }).click()
-  const performanceFile = await performanceDownload
-  expect(performanceFile.suggestedFilename()).toBe("Performance-performance-id-output.pdf")
-  expect((await readFile((await performanceFile.path())!)).toString("latin1")).toContain("Performance snapshot logs")
   expect(writes).toEqual([])
   expect(errors).toEqual([])
 })

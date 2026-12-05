@@ -57,7 +57,6 @@ pub struct Remote {
     pub target: String,
     pub directory: String,
     pub key: Option<PathBuf>,
-    pub performance: bool,
 }
 
 impl Remote {
@@ -77,7 +76,6 @@ impl Remote {
             target: target.ok_or("Set SPEC_SSH_TARGET to user@host or a trusted SSH host alias")?,
             directory: directory.ok_or("Set SPEC_SSH_WORKSPACE to an absolute remote directory")?,
             key,
-            performance: false,
         };
         remote.validate()?;
         Ok(Some(remote))
@@ -132,23 +130,10 @@ impl Remote {
 
     pub fn identity(&self) -> String {
         let mut digest = Sha256::new();
-        // Preserve persisted spec identities while separating Performance recovery.
-        if self.performance {
-            digest.update(b"performance\0");
-        }
         digest.update(
             serde_json::to_vec(&(&self.binary, &self.target, &self.directory, &self.key)).unwrap(),
         );
         format!("{:x}", digest.finalize())
-    }
-
-    fn scoped_script(&self, script: &str) -> String {
-        if self.performance {
-            // Storage is independent; physical repository locks are not.
-            script.replace(".spec-runs", ".performance-runs")
-        } else {
-            script.to_owned()
-        }
     }
 
     fn ssh(&self, script: String) -> Command {
@@ -214,15 +199,6 @@ impl Remote {
         config_bytes: usize,
     ) -> Command {
         self.build_command(bytes, id, name, "optimize", "", config_bytes)
-    }
-
-    pub fn project_search_command(&self) -> Command {
-        self.ssh(format!(
-            "bash --noprofile --norc -c {} -- {} {}",
-            quote("export PATH=\"$HOME/.local/bin:$HOME/.bun/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}\"; exec timeout --signal=TERM --kill-after=2s 45s python3 -I -B -c \"$1\" \"$2\""),
-            quote(include_str!("project-search.py")),
-            quote(&self.directory),
-        ))
     }
 
     pub fn computeruse_command(&self) -> Command {
@@ -325,20 +301,10 @@ impl Remote {
     ) -> Command {
         self.ssh(format!(
             "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-            quote(&format!(
-                "[[ $7 {} performance ]] || exit 125\n{}",
-                if self.performance { "==" } else { "!=" },
-                include_str!("remote-build.bash"),
-            )),
+            quote(include_str!("remote-build.bash")),
             quote(&self.directory),
             bytes,
-            quote(&if self.performance {
-                // Execute the pinned lock selection without changing the retained upload.
-                include_str!("remote-alias.bash")
-                    .replace("performance-request.json", "performance-launch.json")
-            } else {
-                include_str!("remote-alias.bash").to_owned()
-            }),
+            quote(include_str!("remote-alias.bash")),
             quote(include_str!("remote-supervisor.bash")),
             quote(id),
             quote(name),
@@ -354,9 +320,6 @@ impl Remote {
     }
 
     pub async fn build_result(&self, id: &str, name: &str) -> Result<BuildResult, String> {
-        if self.performance {
-            return Err("Performance does not produce staged build results".into());
-        }
         let mut child = self
             .ssh(format!(
                 "timeout --kill-after=1s 10s python3 -I -B -c {} {} {} {}",
@@ -420,7 +383,7 @@ impl Remote {
         let mut child = self
             .ssh(format!(
                 "timeout --kill-after=1s 10s bash --noprofile --norc -c {} -- {} {} {}",
-                quote(&self.scoped_script(include_str!("remote-session.bash"))),
+                quote(include_str!("remote-session.bash")),
                 quote(&self.directory),
                 quote(id),
                 quote(name),
@@ -563,9 +526,6 @@ impl Remote {
         id: Option<&str>,
         full_report: bool,
     ) -> Result<T, String> {
-        if self.performance {
-            return Err("Performance does not discover retained spec runs".into());
-        }
         let limit = if id.is_some() {
             (if full_report {
                 super::analytics::MAX_REPORT
@@ -642,7 +602,7 @@ impl Remote {
         let mut child = self
             .ssh(format!(
                 "bash -c {} -- {} {} {} {}",
-                quote(&self.scoped_script(include_str!("remote-recover.bash"))),
+                quote(include_str!("remote-recover.bash")),
                 quote(&self.directory),
                 quote(id),
                 if cancel { "cancel" } else { "snapshot" },

@@ -13,12 +13,11 @@ import { RunReport } from "./run-report"
 import { LaunchMode, HandoffStatus, ApprovalControls, pendingHandoff } from "./handoff"
 import type { HandoffMode, Handoff } from "./handoff"
 import { Settings } from "./settings"
-import { ProjectPicker } from "./project-picker"
+import { PerformanceButton, PerformancePlaceholder } from "./performance-placeholder"
 import { ActiveRuns } from "./active-runs"
 import { RecoveryNotice } from "./recovery-notice"
 import { OutputWindow } from "./output-window"
 import { OutputDownload } from "./output-download"
-import type { ProjectSearch } from "./project-picker"
 import "./style.css"
 import "./tab-order.css"
 
@@ -26,7 +25,6 @@ type Entry = { name: string; modified: number; bytes: number }
 type Repository = { connected: boolean; dirty: boolean; directory: string | null; model: string }
 type Output = RunOutput & { continuable: boolean }
 type RetainedRuns = { runs: { id: string; modified: number }[]; truncated: boolean }
-type PerformanceRun = Pick<Output, "id" | "name" | "status">
 type QueuedBuild = { handoff_mode?: HandoffMode; parent_id: string; name: string; revision: string; status: "waiting" | "started" | "paused"; id?: string; reason?: string }
 type ComputeruseRun = { id: string; name: string; status: string; output: string; truncated: boolean }
 type ComputeruseStatus = { configured: boolean; local_path: string | null; remote_path: string | null; run: ComputeruseRun | null }
@@ -88,21 +86,9 @@ function App() {
   const [queuedBuilds, setQueuedBuilds] = useState<QueuedBuild[] | null>(null)
   const [queueError, setQueueError] = useState("")
   const [queueRefresh, setQueueRefresh] = useState(0)
-  const [optimization, setOptimization] = useState<Output | null>(null)
-  const [performanceBusy, setPerformanceBusy] = useState(false)
-  const performanceSubmitting = useRef(false)
-  const [performanceRuns, setPerformanceRuns] = useState<PerformanceRun[] | null>(null)
-  const [performanceListError, setPerformanceListError] = useState("")
-  const [performanceError, setPerformanceError] = useState("")
-  const [performanceRecovered, setPerformanceRecovered] = useState(false)
-  const [performanceRefresh, setPerformanceRefresh] = useState(0)
-  const performanceRecovery = useRef(0)
   const [performance, setPerformance] = useState(false)
   const [activeRuns, setActiveRuns] = useState(false)
   const activeRunsButton = useRef<HTMLButtonElement>(null)
-  const [project, setProject] = useState("")
-  const [projectSearching, setProjectSearching] = useState(false)
-  const [useEditorSpec, setUseEditorSpec] = useState(false)
   const performanceButton = useRef<HTMLButtonElement>(null)
   const [analytics, setAnalytics] = useState(false)
   const [featureReview, setFeatureReview] = useState(false)
@@ -110,7 +96,6 @@ function App() {
   const featureReviewOpener = useRef<HTMLButtonElement | null>(null)
   const [settings, setSettings] = useState(false)
   const configRequest = useRef(0)
-  const [outputView, setOutputView] = useState<"file" | "optimization">("file")
   const [loadingOutput, setLoadingOutput] = useState<{ id?: string } | null>(null)
   const [retained, setRetained] = useState<(RetainedRuns & { name: string; output?: Output; loading: boolean; listed: boolean }) | null>(null)
   const retainedRequest = useRef(0)
@@ -137,18 +122,16 @@ function App() {
   const sharing = !!tab && sharedName === tab.name
   const computeruseBlocked = !computeruse?.configured || !!computeruseError || computeruse.run?.status === "running"
   const fileOutput = outputs[active]
-  const retainedView = outputView === "file" && retained?.name === active ? retained : null
+  const retainedView = retained?.name === active ? retained : null
   const historical = retainedView?.output
-  const output = outputView === "optimization" ? optimization : historical ?? fileOutput
+  const output = historical ?? fileOutput
   const actionBusy = busy && !saving?.automatic
   const queuedEditorForFile = queuedBuilds?.some((item) => item.name === active && item.status !== "started") ?? false
-  const canContinue = !!output && !historical && outputView === "file" && execution && !busy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.continuable === true
-  const canQueueFeedback = !!output && !historical && outputView === "file" && execution && !actionBusy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && !stoppedIds.current.has(output.id) && output.continuable === true && (output.status === "running" || (output.status === "completed" && !output.recoverable))
+  const canContinue = !!output && !historical && execution && !busy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.continuable === true
+  const canQueueFeedback = !!output && !historical && execution && !actionBusy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && !stoppedIds.current.has(output.id) && output.continuable === true && (output.status === "running" || (output.status === "completed" && !output.recoverable))
   const message = output ? feedback[output.id] ?? "" : ""
   const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started")
   const pendingRuns = blockingRuns.map((item) => item.id).join(",")
-  const performanceBlockers = [...(performanceRuns ?? []).filter((run) => run.id !== optimization?.id), ...(optimization?.recoverable ? [optimization] : [])]
-  const performanceBlocked = !performanceRecovered || performanceRuns === null || !!performanceListError || !!performanceBlockers.length
   const queuedForFile = queuedEditorForFile || Object.values(queuedFeedback).some((item) => item.name === active)
   const canQueueBuild = !!queuedBuilds && !queueError && !!fileOutput?.recoverable && fileOutput.continuable && !stoppedIds.current.has(fileOutput.id)
   // Autosaving an edit must not make an older builder report locally approvable again.
@@ -157,7 +140,7 @@ function App() {
   const canApprove = approvalBlocker === null
 
   function getApprovalBlocker(): string | null {
-    if (!output || !tab || output.name !== tab.name || fileOutput?.id !== output.id || historical || outputView !== "file" || output.stage !== "builder") return "Select the latest associated Builder output to approve it."
+    if (!output || !tab || output.name !== tab.name || fileOutput?.id !== output.id || historical || output.stage !== "builder") return "Select the latest associated Builder output to approve it."
     if (output.handoff?.status === "needs_input") return "Needs input. Send the missing answer to revise the Builder before implementation."
     if (output.handoff?.child_id) return "Implementation was already reserved. Load the linked Integrator; do not retry approval."
     if (!execution) return "Remote execution is disabled. Configure the execution host before approval."
@@ -353,8 +336,11 @@ function App() {
           // Failed recovery can return an older cache than an explicit disk read.
           // Handoff-only polling after terminal completion must not replace a
           // newer explicit disk-log snapshot with the backend's bounded cache.
-          const output = next.status.startsWith("unavailable") || (previous.status === "completed" && next.status === "completed" && !previous.recoverable && !next.recoverable)
-            ? { ...next, output: previous.output, truncated: previous.truncated }
+          const terminalCache = next.status === "completed" && !previous.recoverable && !next.recoverable
+          const output = next.status.startsWith("unavailable") || terminalCache
+            ? { ...next, output: previous.output, truncated: previous.truncated,
+              // A cached completion is not a new successful disk-log read.
+              ...(terminalCache && previous.status.startsWith("unavailable") ? { status: previous.status, approvable: false } : {}) }
             : next
           return { ...items, [next.name]: output }
         })
@@ -515,85 +501,6 @@ function App() {
     }
   }
 
-  async function recoverOptimization(id?: string, signal?: AbortSignal) {
-    const request = ++performanceRecovery.current
-    try {
-      const latest = await api<Output | null>(id ? `/performance/runs/${encodeURIComponent(id)}` : "/performance", undefined, "GET", signal)
-      if (signal?.aborted || request !== performanceRecovery.current) return
-      if (id && latest?.id !== id) throw new Error("Performance run identity did not match")
-      setOptimization((item) => {
-        if (!latest) return item
-        if (item?.id === latest.id) {
-          if (!item.recoverable && latest.recoverable) return item
-          if (latest.status.startsWith("unavailable")) return { ...latest, output: item.output, truncated: item.truncated }
-        }
-        return latest
-      })
-      setPerformanceRecovered(true)
-      setPerformanceError("")
-      return latest
-    } catch (error) {
-      if (!signal?.aborted && request === performanceRecovery.current) setPerformanceError(`Could not recover Performance output: ${error instanceof Error ? error.message : String(error)}. Select Recover latest Performance to retry.`)
-    }
-  }
-
-  const recoverPerformance = useEffectEvent((signal: AbortSignal) => recoverOptimization(undefined, signal))
-  useEffect(() => {
-    if (!connected || chatName) return
-    const controller = new AbortController()
-    void recoverPerformance(controller.signal).then((latest) => {
-      if (!controller.signal.aborted && latest?.recoverable) setOutputView("optimization")
-    })
-    return () => controller.abort()
-  }, [connected, token])
-
-  useEffect(() => {
-    if (!connected || !execution || chatName) return
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      try {
-        const runs = await api<PerformanceRun[]>("/performance/runs", undefined, "GET", controller.signal)
-        if (controller.signal.aborted) return
-        setPerformanceRuns(runs)
-        setPerformanceListError("")
-      } catch (error) {
-        if (controller.signal.aborted) return
-        setPerformanceListError(`Could not check Performance runs: ${error instanceof Error ? error.message : String(error)}`)
-      }
-      timer = setTimeout(() => void poll(), 2500)
-    }
-    void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [connected, execution, token, performanceRefresh])
-
-  useEffect(() => {
-    if (!optimization?.recoverable) return
-    const id = optimization.id
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      let delay = 2500
-      try {
-        const next = await api<Output>(`/performance/runs/${encodeURIComponent(id)}`, undefined, "GET", controller.signal)
-        if (controller.signal.aborted) return
-        if (next.id !== id) throw new Error("Performance run identity did not match")
-        setOptimization((item) => item?.id === id && item.recoverable
-          ? next.status.startsWith("unavailable") ? { ...next, output: item.output, truncated: item.truncated } : next
-          : item)
-        if (!next.recoverable) { setPerformanceRefresh((value) => value + 1); return }
-        delay = next.status === "running" ? 650 : 2500
-      } catch (error) {
-        if (controller.signal.aborted) return
-        setOptimization((item) => item?.id === id ? { ...item, transportUnavailable: true } : item)
-        setPerformanceError(`Performance polling failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-      timer = setTimeout(() => void poll(), delay)
-    }
-    void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [optimization?.id, optimization?.recoverable, token])
-
   async function open(name: string) {
     const intent = ++navigation.current
     setError("")
@@ -678,7 +585,6 @@ function App() {
       const job = await api<{ id: string }>(mode === "repository" ? "/repository/save" : "/runs", { name: document.name, revision: document.revision, ...(mode === "repository" ? {} : { handoff_mode: handoffMode }) })
       setBuilderVersions((items) => ({ ...items, [job.id]: editVersion }))
       setOutputs((items) => ({ ...items, [document.name]: { ...job, name: document.name, output: "Starting…", status: "running", truncated: false, recoverable: true, continuable: mode !== "repository", stage: mode === "repository" ? null : "builder", report: null, approvable: false } }))
-      setOutputView("file")
       if (mode === "repository") setNotice(`Repository save submitted to ${repository?.model ?? "azure/gpt-6-sol"}. Check Output & logs for the result.`)
     } catch (error) {
       if (!persisted) {
@@ -882,53 +788,6 @@ function App() {
     } finally { submitting.current = false; setBusy(false) }
   }
 
-  async function optimize() {
-    if (settings || analytics || performanceBusy || performanceSubmitting.current || projectSearching || !execution || performanceBlocked) return
-    setPerformanceError("")
-    if (!project.trim() || project.includes("\0")) {
-      setPerformanceError("Enter a project folder relative to the remote workspace or an absolute remote path, without NUL bytes.")
-      return
-    }
-    if (useEditorSpec && !tab) {
-      setPerformanceError("Select an editor tab to use as builder instructions, or uncheck Use current editor as instructions.")
-      return
-    }
-    const spec = useEditorSpec && tab ? { name: tab.name, content: tab.content } : null
-    if (spec) {
-      if (!spec.content.trim() || spec.content.includes("\0") || new TextEncoder().encode(spec.content).length > 1024 * 1024) {
-        setPerformanceError("Builder instructions must be nonempty, without NUL bytes, and at most 1 MiB.")
-        return
-      }
-    }
-    performanceSubmitting.current = true
-    try {
-      if (!window.confirm(`Run Gemma RL (built) for project ${project.trim()} through its own fresh builder session? ${spec ? `Use current editor builder instructions (${spec.name}). Unsaved editor changes are included; this does not save the file locally.` : "No editor content is sent; no editor tab is needed."} Run the existing built workflow only: no automatic rebuild, model or dataset download, or data fabrication. Authorize tools to inspect the project, execute the built workflow, and write artifacts; this can incur compute and provider costs. Spec runs are independent. Use Stop run in Performance output to stop this session only.`)) return
-      setPerformanceBusy(true)
-      const runs = await api<PerformanceRun[]>("/performance/runs")
-      setPerformanceRuns(runs)
-      if (runs.length) throw new Error("Performance is blocked by its own active or unresolved sessions. Load their output before launching another session.")
-      const job = await api<{ id: string }>("/performance", { project: project.trim(), spec })
-      performanceRecovery.current++
-      setOptimization({ ...job, name: "Performance", output: "Starting Gemma RL (built)...", status: "running", truncated: false, recoverable: true, continuable: false, stage: null, report: null, approvable: false })
-      setOutputView("optimization")
-      setFollow(true)
-      setPerformance(false)
-      setPerformanceRefresh((value) => value + 1)
-    } catch (error) { setPerformanceError(error instanceof Error ? error.message : String(error)) } finally { performanceSubmitting.current = false; setPerformanceBusy(false) }
-  }
-
-  async function stopPerformance() {
-    if (!optimization?.recoverable || performanceSubmitting.current) return
-    performanceSubmitting.current = true
-    setPerformanceBusy(true)
-    setPerformanceError("")
-    try {
-      await api(`/performance/runs/${encodeURIComponent(optimization.id)}/cancel`, {})
-      setPerformanceRefresh((value) => value + 1)
-    } catch (error) { setPerformanceError(error instanceof Error ? error.message : String(error)) }
-    finally { performanceSubmitting.current = false; setPerformanceBusy(false) }
-  }
-
   function download() {
     if (!tab) return
     const url = URL.createObjectURL(new Blob([tab.content], { type: "text/plain;charset=utf-8" }))
@@ -967,7 +826,7 @@ function App() {
   if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} />
 
   return <div className="app">
-    <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div>{optimization?.recoverable && <span className="badge">Performance: {optimization.status}</span>}<div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><button ref={performanceButton} className="primary" title="performance" aria-expanded={performance && !settings} aria-controls="performance-form" disabled={settings} onClick={() => { if (!performance) setUseEditorSpec(false); setPerformance(!performance) }}>Performance</button></div></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div><div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><PerformanceButton buttonRef={performanceButton} open={performance && !settings} disabled={settings} onClick={() => setPerformance(!performance)} /></div></div></header>
     <ActiveRuns key={token} open={activeRuns && execution} api={api} knownOutputs={Object.values(outputs)} onClose={() => { setActiveRuns(false); activeRunsButton.current?.focus() }} onOutput={(next) => {
       // A delayed recoverable response cannot undo confirmed completion of the same run.
       const updated = (previous: Output) => !previous.recoverable && next.recoverable ? previous : next.status.startsWith("unavailable")
@@ -976,26 +835,7 @@ function App() {
       // Inspection never associates an unknown run or replaces an unrelated latest run.
       setOutputs((items) => Object.fromEntries(Object.entries(items).map(([name, previous]) => [name, previous.id === next.id ? updated(previous) : previous])))
     }} />
-    {performance && !settings && <form id="performance-form" className="performance-form" aria-label="Performance builder" onSubmit={(event) => { event.preventDefault(); void optimize() }}>
-      <h2>Run Gemma RL (built)</h2>
-      <p id="performance-config">Run the existing built Gemma Reinforcement Learning workflow through its own fresh builder session, independent of spec runs. No editor tab is needed. No automatic rebuild, model or dataset download, or data fabrication. Tool execution can write artifacts and incur compute or provider costs; confirmation is required.</p>
-      <p>Remote project safety checks still apply: conflicting harnesses in the same Git worktree or non-Git project cannot overlap.</p>
-      <div id="performance-availability" aria-live="polite">
-        {!execution ? <p>Remote execution is disabled. Configure SPEC_SSH_TARGET and SPEC_SSH_WORKSPACE on the backend and restart it to enable the builder. Opening Performance does not start a run.</p>
-          : performanceBusy ? <p>A Performance request is in progress. Spec saving and running remain independent.</p>
-          : performanceBlockers.length ? <p>Performance launch is blocked by its own active or unresolved sessions. Load their output to check completion or explicitly stop a Performance session. Spec runs do not block this action.</p>
-          : performanceBlocked ? <p>Checking Performance recovery and active sessions. Unavailable Performance status must be resolved before launching.</p>
-          : projectSearching ? <p>Wait for project search to finish before running Gemma RL.</p>
-          : <p>Ready to run Gemma RL (built). Spec saving, active runs, and unknown spec status do not block Performance.</p>}
-        {!!performanceBlockers.length && <ul aria-label="Performance blockers" style={{ overflowWrap: "anywhere" }}>{performanceBlockers.map((run) => <li key={run.id}><strong>{run.name}</strong> / <code>{run.id}</code> / {run.status} <button type="button" disabled={performanceBusy} onClick={() => { setOutputView("optimization"); void recoverOptimization(run.id) }}>Load Performance output for {run.id}</button></li>)}</ul>}
-        {performanceListError && <p role="alert" className="error">{performanceListError}</p>}
-      </div>
-      <ProjectPicker value={project} onChange={setProject} disabled={performanceBusy || !execution} onSearchingChange={setProjectSearching} search={(query, signal) => api<ProjectSearch>("/projects/search", { query }, "POST", signal)} />
-      <label className="performance-option"><input type="checkbox" checked={useEditorSpec} disabled={performanceBusy} onChange={(event) => setUseEditorSpec(event.target.checked)} aria-describedby="performance-spec" /> Use current editor as instructions</label>
-      <p id="performance-spec">Optional builder instructions, any extension; JSON is not required. Unsaved content is included without saving locally (maximum 1 MiB).{useEditorSpec && <> Current editor: <strong>{tab?.name ?? "No tab selected"}</strong>.</>}</p>
-      {performanceError && <div role="alert" className="error">{performanceError}</div>}
-      <div className="performance-actions"><button type="submit" className="primary" aria-describedby="performance-availability" disabled={performanceBusy || projectSearching || !execution || performanceBlocked}>Run Gemma RL (built)</button>{execution && <button type="button" disabled={performanceBusy} onClick={() => setPerformanceRefresh((value) => value + 1)}>Refresh Performance runs</button>}<button type="button" disabled={performanceBusy} onClick={() => { setPerformance(false); performanceButton.current?.focus() }}>Cancel</button></div>
-    </form>}
+    {performance && !settings && <PerformancePlaceholder onClose={() => { setPerformance(false); performanceButton.current?.focus() }} />}
     {analytics && <Analytics api={api} active={active} onClose={() => setAnalytics(false)} />}
     {featureReview && <FeatureReview api={api} onClose={() => setFeatureReview(false)} />}
     {settings && <Settings api={api} onClose={() => setSettings(false)} onChanged={refreshConfig} />}
@@ -1071,7 +911,6 @@ function App() {
           <button aria-label="Move active tab right" disabled={tabs.at(-1)?.name === active} onClick={() => setTabs((items) => reorderTab(items, active, items[items.findIndex((item) => item.name === active) + 1]?.name ?? ""))}>Move right</button>
         </div>}
         {error && <div role="alert" className="error">{error}<button aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
-        {performanceError && !performance && <div role="alert" className="error">{performanceError}<button aria-label="Dismiss Performance error" onClick={() => setPerformanceError("")}>×</button></div>}
         <div className="panes">
           <section className="editor-pane" aria-label="Spec editing pane">
             <div className="pane-heading"><div><span className="eyebrow">01 / SPEC</span><h2>{tab?.name ?? "Your next idea"}</h2></div><div className="research-actions"><span className="badge">{tab ? dirty(tab) ? "Unsaved" : "Saved" : "Editor"}</span><button onClick={() => setDeepResearch(true)}>Deep research</button></div></div>
@@ -1121,16 +960,11 @@ function App() {
             {detached && <>
               <p className="hint">Keep the workspace open for live output and queued follow-ups. This window follows the selected file. Close this window to restore the panel.</p>
               {error && <div role="alert" className="error">{error}<button aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
-              {performanceError && <div role="alert" className="error">{performanceError}</div>}
               <div className="statusbar"><span role="status">{notice || "Ready"}</span></div>
             </>}
-            <div className="output-selector" role="group" aria-label="Output view"><button aria-pressed={outputView === "file"} onClick={() => setOutputView("file")}>Current file{tab ? `: ${tab.name}` : " output"}</button><button aria-pressed={outputView === "optimization"} disabled={!optimization && !execution} onClick={() => {
-              setOutputView("optimization")
-              if (!optimization) void recoverOptimization()
-            }}>Performance output</button><button onClick={(event) => { featureReviewOpener.current = event.currentTarget; window.focus(); setFeatureReview(true) }}>Feature review</button></div>
-            {outputView === "optimization" && <div className="output-controls"><button disabled={performanceBusy} onClick={() => { void recoverOptimization(); setPerformanceRefresh((value) => value + 1) }}>Recover latest Performance</button></div>}
-            {tab && <div className="chat-launch"><button onClick={openChat} title={`Chat for ${tab.name}`}>Open session chat</button><span>Chat for {tab.name}. {historical || outputView !== "file" ? "Uses this file's associated run, not the displayed log" : "Spec + available session output in a separate window"}</span></div>}
-            <div className="output-controls"><label><input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> Follow output</label>{outputView === "file" && tab?.revision && <><button disabled={!!loadingOutput || !execution} title={`Read ${tab.name}.out from the latest remote background run`} onClick={() => void recoverOutput(tab.name, true)}>{loadingOutput ? "Loading output..." : "Load nohup output"}</button><button disabled={!!loadingOutput || !!retainedView?.loading || busy || !execution} onClick={() => void browseRetained(tab.name)}>Browse retained runs</button></>}{!historical && output?.recoverable && execution && <button disabled={outputView === "optimization" && performanceBusy} onClick={() => outputView === "optimization" ? void stopPerformance() : void api(`/runs/${output.id}/cancel`, {}).catch(fail)}>Stop run</button>}{output && outputView === "file" && <button disabled={!canContinue} title="Submits the recommended choice to the same stage and session, never approval to start integration. Automatic tool approval can modify files, execute tools, access the network, and incur provider costs. Does not save or upload editor changes." onClick={() => void continueRun()}>{output.stage === "builder" ? "Use recommended & revise builder" : "Use recommended & continue"}</button>}</div>
+            <div className="output-selector"><button onClick={(event) => { featureReviewOpener.current = event.currentTarget; window.focus(); setFeatureReview(true) }}>Feature review</button></div>
+            {tab && <div className="chat-launch"><button onClick={openChat} title={`Chat for ${tab.name}`}>Open session chat</button><span>Chat for {tab.name}. {historical ? "Uses this file's associated run, not the displayed log" : "Spec + available session output in a separate window"}</span></div>}
+            <div className="output-controls"><label><input type="checkbox" checked={follow} onChange={(event) => setFollow(event.target.checked)} /> Follow output</label>{tab?.revision && <><button disabled={!!loadingOutput || !execution} title={`Read ${tab.name}.out from the latest remote background run`} onClick={() => void recoverOutput(tab.name, true)}>{loadingOutput ? "Loading output..." : "Load nohup output"}</button><button disabled={!!loadingOutput || !!retainedView?.loading || busy || !execution} onClick={() => void browseRetained(tab.name)}>Browse retained runs</button></>}{!historical && output?.recoverable && execution && <button onClick={() => void api(`/runs/${output.id}/cancel`, {}).catch(fail)}>Stop run</button>}{output && <button disabled={!canContinue} title="Submits the recommended choice to the same stage and session, never approval to start integration. Automatic tool approval can modify files, execute tools, access the network, and incur provider costs. Does not save or upload editor changes." onClick={() => void continueRun()}>{output.stage === "builder" ? "Use recommended & revise builder" : "Use recommended & continue"}</button>}</div>
             <OutputDownload output={output} />
             {!!Object.keys(queuedFeedback).length && <section className="build-feedback chat-composer" aria-label="Queued follow-ups">
               <strong>Queued follow-ups</strong>
@@ -1154,14 +988,14 @@ function App() {
               {historical && <p>Read-only snapshot from run <code>{historical.id}</code>. {fileOutput ? <>This does not replace or resolve the associated run <code>{fileOutput.id}</code> ({fileOutput.status}).</> : "No run is associated with this file."} It may have used different instructions.</p>}
               <button onClick={() => { retainedRequest.current++; setRetained(null) }}>Return to associated output</button>
             </div>}
-            {!historical && outputView === "file" && output?.continuable && <BuildProgress key={output.id} output={output} />}
+            {!historical && output?.continuable && <BuildProgress key={output.id} output={output} />}
             {output && <RunReport output={output} />}
-            {outputView === "file" && output && <HandoffStatus handoff={output.handoff} disabled={busy || !execution} readOnly={!!historical} onPause={() => void pauseHandoff(output)} onChild={() => void loadHandoffChild(output)} />}
-            {!historical && outputView === "file" && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={() => void approveRun()} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
+            {output && <HandoffStatus handoff={output.handoff} disabled={busy || !execution} readOnly={!!historical} onPause={() => void pauseHandoff(output)} onChild={() => void loadHandoffChild(output)} />}
+            {!historical && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={() => void approveRun()} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}
-            <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (outputView === "optimization" ? "No Performance output loaded. Select Recover latest Performance to retry recovery. To run Gemma RL (built) through its own fresh builder session, click Performance and enter a project folder relative to the remote workspace or an absolute remote path. No editor tab is needed. Optional editor content is builder instructions, not necessarily JSON, and is sent without saving locally. No automatic rebuild, model or dataset download, or data fabrication. Performance runs and cancellation are independent of spec runs." : execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>
-            {!historical && output && outputView === "file" && output.continuable === true && <form className="chat-composer build-feedback" onSubmit={(event) => { event.preventDefault(); submitFeedback() }}>
+            <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>
+            {!historical && output && output.continuable === true && <form className="chat-composer build-feedback" onSubmit={(event) => { event.preventDefault(); submitFeedback() }}>
               <label htmlFor="build-feedback">Feedback to build session</label>
               {output.stage && <span>{output.stage === "builder" ? "Revise Builder only. Feedback is not approval to implement." : "Continue Integrator in the same implementation session."}</span>}
               <textarea id="build-feedback" aria-describedby="feedback-help feedback-limit feedback-shortcuts" placeholder="Answer the agent or explain what to change..." value={message} disabled={actionBusy} onChange={(event) => setFeedback((items) => ({ ...items, [output.id]: event.target.value }))} onKeyDown={(event) => {

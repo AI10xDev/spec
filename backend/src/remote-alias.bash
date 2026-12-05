@@ -3,12 +3,7 @@
 : > "$2" # Signal that setsid established the build process group.
 readonly spec_build_mode=${3:-build}
 unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE
-[[ $spec_build_mode == build || $spec_build_mode == repository-save || $spec_build_mode == optimize || $spec_build_mode == performance ]] || exit 125
-if [[ $spec_build_mode == performance ]]; then
-    # No spec aliases, lifecycle hooks, or continuation lookup for this session.
-    export PATH="$HOME/.local/bin:$HOME/.bun/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
-    exec python3 -I -u "$1" "${1%/*}" "$PWD" "${1%/*}/performance-request.json"
-fi
+[[ $spec_build_mode == build || $spec_build_mode == repository-save || $spec_build_mode == optimize ]] || exit 125
 if [[ $spec_build_mode == optimize ]]; then
     [[ ${SPEC_OPTIM_CONFIG:-} == /* ]] || {
         printf '%s\n' '[remote] Optimization requires an absolute uploaded config path.' >&2

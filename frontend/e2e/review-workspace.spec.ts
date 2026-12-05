@@ -1,3 +1,4 @@
+import "./retirement-guard"
 import { test, expect, type Page, type Route } from "@playwright/test"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -59,8 +60,6 @@ async function workspace(page: Page, options: { content?: string; completion?: b
     if (endpoint === "/config") json = { execution: true, completion: options.completion ?? false, chat: false, realtime: false, azureRealtime: false }
     else if (endpoint === "/files") json = Object.entries(files).map(([name, content]) => ({ name, bytes: content.length, modified: 0 }))
     else if (endpoint === "/repository") json = { connected: true, dirty: true, directory: "/fixture", model: "fixture" }
-    else if (endpoint === "/performance") json = null
-    else if (endpoint === "/performance/runs") json = []
     else if (endpoint === "/queued-builds") json = []
     else if (endpoint.startsWith("/runs/")) json = options.runs?.find((item) => item.id === endpoint.split("/")[2]) ?? null
     else if (endpoint.endsWith("/run")) json = options.runs?.find((item) => item.name === endpoint.split("/")[2]) ?? null
@@ -192,7 +191,7 @@ test("F7: inactive editors cancel completions and cannot handle shortcuts or ste
   await expect.poll(() => completions).toBe(2)
   await pending!.fulfill({ json: { suffix: " accepted" } })
   await expect(page.locator(".completion-ghost:visible")).toHaveText(" accepted")
-  await a.press("Tab")
+  await a.press("Shift+Tab")
   await expect(a).toHaveValue("Initial accepted")
   await editorTab(page, "b.md").click()
   await editorTab(page, "a.md").click()
@@ -265,8 +264,8 @@ for (const measured of [true, false]) {
     await expect(page.getByRole("button", { name: "Save & run" })).toHaveAttribute("title", /queue snapshot until successful finalization/)
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
     await page.getByRole("button", { name: "Performance", exact: true }).click()
-    await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toBeEnabled()
-    await expect(page.locator("#performance-availability")).toContainText("Ready to run Gemma RL")
+    await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
+    await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Replacement functionality is not configured.")
     await expect(page.getByRole("button", { name: "Save repo changes" })).toBeDisabled()
     await expect(page.getByRole("button", { name: "Stop run" })).toBeEnabled()
     mode = "transport"
@@ -312,6 +311,9 @@ test("F8: a late failed poll cannot mark a replacement run for the same file sta
 test("F10: Analytics suppresses save and build from selects, buttons and headings", async ({ page }) => {
   const fixture = await workspace(page)
   await savedFile(page, "a.md").click()
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
   const editor = page.locator('textarea[aria-label="Edit a.md"]')
   await editor.fill("Dirty unsaved text")
   const dialogs: string[] = []

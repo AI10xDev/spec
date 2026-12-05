@@ -829,7 +829,7 @@ fn workflow_never_reuses_an_existing_result_path() {
 
 #[test]
 fn legacy_python_workflows_clear_stage_environment_without_loading_aliases() {
-    for mode in ["optimize", "performance"] {
+    for mode in ["optimize"] {
         let root = tempfile::tempdir().unwrap();
         private_file(
             root.path().join("snapshot.py"),

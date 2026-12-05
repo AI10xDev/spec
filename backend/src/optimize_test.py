@@ -206,7 +206,8 @@ class OptimizerTest(unittest.TestCase):
             ["bash", "-c", (source / "remote-build.bash").read_text(), "--", str(workspace),
              str(len(payload)), (source / "remote-alias.bash").read_text(),
              (source / "remote-supervisor.bash").read_text(), run_id, "optimization", mode,
-             "", "", str(len(config) if config_bytes is None else config_bytes)],
+             "", "", str(len(config) if config_bytes is None else config_bytes),
+             "0", "", "builder" if mode == "build" else "", "0"],
             env={**os.environ, "HOME": str(workspace), "PYTHONDONTWRITEBYTECODE": "1"},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

@@ -10,7 +10,7 @@ name=$6
 [[ -n $name && $name != .* && $name != *[/\\:]* && ! $name =~ [[:cntrl:]] && ${#name} -le 180 ]] || exit 125
 log="$name.out"
 mode=${7:-build}
-[[ $mode == build || $mode == repository-save || $mode == continue || $mode == optimize || $mode == performance ]] || exit 125
+[[ $mode == build || $mode == repository-save || $mode == continue || $mode == optimize ]] || exit 125
 run_kind=$mode
 repository_probe=${8:-}
 session_id=${9:-}
@@ -28,7 +28,7 @@ else
 fi
 [[ $profile_bytes =~ ^(0|[1-9][0-9]{0,5})$ ]] && (( profile_bytes <= 65536 )) || exit 125
 [[ $config_bytes =~ ^(0|[1-9][0-9]{0,6})$ ]] || exit 125
-if [[ $mode == optimize || $mode == performance ]]; then
+if [[ $mode == optimize ]]; then
     (( config_bytes > 0 && config_bytes <= 1048576 )) || exit 125
 else
     [[ $config_bytes == 0 ]] || exit 125
@@ -44,7 +44,6 @@ else
     [[ -z $session_id ]] || exit 125
 fi
 runs=.spec-runs
-[[ $mode != performance ]] || runs=.performance-runs
 mkdir -p -- "$runs"
 [[ ! -L $runs && -O $runs && $(stat -c %a -- "$runs") == 700 ]] || {
     printf '[remote] %s must be an owned, private (0700) directory\n' "$runs" >&2
@@ -85,7 +84,6 @@ cleanup() {
         rm -f -- "$directory/execution-profile.json" "$directory/provider-setup.bash"
         rm -f -- "$directory/handoff.json"
         rm -f -- "$directory/legacy.tmp"
-        rm -f -- "$directory/performance-launch.json"
         [[ -z $config_file ]] || rm -f -- "$config_file"
         printf '125\n' > "$directory/status.tmp"
         mv -T -- "$directory/status.tmp" "$directory/status"
@@ -125,56 +123,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 unset SPEC_OPTIM_WORKSPACE_LOCK SPEC_OPTIM_CONFIG
 unset SPEC_EXECUTION_PROFILE SPEC_EXECUTION_API_KEY
 project=$(pwd -P)
-if [[ $mode == performance ]]; then
-    # Parse data, never execute the uploaded runner to discover its lock scope.
-    head -c "$2" > "$directory/snapshot.md"
-    [[ $(wc -c < "$directory/snapshot.md") -eq "$2" ]] || reject 'incomplete snapshot'
-    config_file="$directory/performance-request.json"
-    head -c "$config_bytes" > "$config_file"
-    [[ $(wc -c < "$config_file") -eq "$config_bytes" ]] || reject 'incomplete Performance request'
-    project=$(python3 -I -c '
-import json, sys
-from pathlib import Path
-def unique(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError()
-        result[key] = value
-    return result
-try:
-    workspace = Path(sys.argv[1]).resolve(strict=True)
-    request_file = Path(sys.argv[2])
-    request = json.loads(request_file.read_bytes(), object_pairs_hook=unique)
-    if not isinstance(request, dict) or set(request) != {"project", "spec"}:
-        raise ValueError()
-    value = request["project"]
-    if not isinstance(value, str) or not value.strip() or not value.isprintable():
-        raise ValueError()
-    path = Path(value)
-    if not path.is_absolute() and ".." in path.parts:
-        raise ValueError()
-    project = (workspace / path).resolve(strict=True)
-    if (not project.is_dir() or not str(project).isprintable()
-            or (not path.is_absolute() and not project.is_relative_to(workspace))):
-        raise ValueError()
-    spec = request["spec"]
-    if spec is not None and (not isinstance(spec, dict) or set(spec) != {"name", "content"}
-            or not isinstance(spec["name"], str) or not spec["name"].strip()
-            or not spec["name"].isprintable() or not isinstance(spec["content"], str)):
-        raise ValueError()
-    # Pin the runner to the same canonical selection, not a later symlink lookup.
-    request["project"] = str(project)
-    data = json.dumps(request).encode()
-    if len(data) > 1048576:
-        raise ValueError()
-    with request_file.with_name("performance-launch.json").open("xb") as output:
-        output.write(data)
-    print(project)
-except (ValueError, OSError, RuntimeError, RecursionError):
-    sys.exit(125)
-' "$project" "$config_file") || reject 'Invalid Performance request or project; refusing to launch.'
-fi
 command -v git >/dev/null || reject 'Missing required dependency: git'
 resolve_scope() {
     local project ancestor
@@ -298,10 +246,6 @@ while IFS= read -r -d '' legacy; do
     done
 done < "$directory/legacy.tmp"
 rm -f -- "$directory/legacy.tmp"
-if [[ $mode == performance ]]; then
-    printf '%s\0performance\0' "$registry" > "$directory/lock-registry"
-    printf '%s\0performance\0' "$project" > "$directory/lock-project"
-fi
 if [[ -n $registry ]]; then
     # The pointer outlives a killed supervisor, so losing a lock is not mistaken
     # for completion. Only a validated terminal session can retire this record.
@@ -321,10 +265,8 @@ find "$runs" -mindepth 2 -maxdepth 2 -name status -type f -mmin +10080 -printf '
         [[ -z $registry || ( ! -e "$registry/${expired##*/}" && ! -L "$registry/${expired##*/}" ) ]] || continue
         rm -rf -- "$expired"
     done
-if [[ $mode != performance ]]; then
-    head -c "$2" > "$directory/snapshot.md"
-    [[ $(wc -c < "$directory/snapshot.md") -eq "$2" ]] || { echo '[remote] incomplete snapshot' >&2; exit 125; }
-fi
+head -c "$2" > "$directory/snapshot.md"
+[[ $(wc -c < "$directory/snapshot.md") -eq "$2" ]] || { echo '[remote] incomplete snapshot' >&2; exit 125; }
 if [[ $mode == optimize ]]; then
     mkdir -p -- "$HOME/projects"
     config_parent=$(cd -- "$HOME/projects" && pwd -P)
