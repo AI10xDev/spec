@@ -1,0 +1,15 @@
+# Inert user-unit template. Replace @DISPATCHER@ with the reviewed absolute path.
+# Install only for the explicitly selected host/user. No timer or model loop here.
+[Unit]
+Description=Dispatch a bounded Spec maintenance tick to the owning backend
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/bin/python3 @DISPATCHER@ --config %h/.config/spec-maintenance/dispatcher.json
+TimeoutStartSec=60
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only

@@ -1,0 +1,3 @@
+# Append only this task-owned line to the selected user's crontab after review.
+# No credentials, direct agent execution or competing timer. Requires a user bus.
+* * * * * /usr/bin/systemctl --user start --no-block spec-maintenance-dispatch.service

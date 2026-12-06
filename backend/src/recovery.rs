@@ -287,7 +287,7 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
     if retry {
         checkpoint(app, id);
     }
-    let (identity, name, stage) = {
+    let (identity, name, stage, bound_remote) = {
         let mut jobs = app.jobs.lock().unwrap();
         let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
             // A resolved run may have been evicted while this refresh was queued.
@@ -325,16 +325,20 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
             job.remote_identity.clone(),
             job.name.clone(),
             job.stage.clone(),
+            run_binding::remote(app, job),
         )
     };
-    let mut snapshot = match &app.remote {
-        Some(remote) if remote.identity() == identity => remote.snapshot(id, cancel, &name).await,
-        _ => Err("remote configuration does not match the saved run".into()),
+    let mut snapshot = match &bound_remote {
+        Ok(remote) => remote.snapshot(id, cancel, &name).await,
+        Err(e) => Err(format!(
+            "remote configuration does not match the saved run: {}",
+            e.1
+        )),
     };
     if cancel && let Err(error) = &snapshot {
         return Err(Error(StatusCode::BAD_GATEWAY, error.clone()));
     }
-    let result = if let (Some(remote), Ok((status, _, _))) = (&app.remote, &mut snapshot) {
+    let result = if let (Ok(remote), Ok((status, _, _))) = (&bound_remote, &mut snapshot) {
         workflow::result(remote, id, &name, stage.as_deref(), status).await
     } else {
         None
@@ -356,9 +360,9 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
             .as_ref()
             .is_ok_and(|(status, _, _)| status != "running" && !status.starts_with("unknown"))
     {
-        match &app.remote {
-            Some(remote) => remote.session_id(id, &name).await.ok(),
-            None => None,
+        match &bound_remote {
+            Ok(remote) => remote.session_id(id, &name).await.ok(),
+            Err(_) => None,
         }
     } else {
         None

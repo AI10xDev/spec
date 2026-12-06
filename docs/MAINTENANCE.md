@@ -1,0 +1,229 @@
+# Continuous maintenance — reviewed publication, not activated
+
+Performance provides persistent bug/performance reviews and **separate, exact
+milestone publication review**. Building the application does not install a service,
+start a model workload, approve a publication or select a repository. Both switches
+start Off. The recommended scheduler location is the **owning backend host/user**;
+actual host/user/endpoint and initial source/spec must still be selected explicitly.
+
+## Review cycles and Stop
+
+Bind a saved spec to the backend's configured `SPEC_SSH_TARGET` / `SPEC_SSH_WORKSPACE`.
+The Performance selector defaults to **Current editor focus** and also lists saved
+workspace files. Choose another saved file without navigating away from the editor,
+or keep the focused spec. **Bind selected saved spec** captures its saved revision
+and keeps both reviews Off; only then do the switches enable that bound session.
+Unsaved editor changes block binding that file. Failed/stale file lookups never
+fall back silently to another selection. Refresh the saved selection after a
+revision conflict. Changing tabs or the dropdown does not retarget an existing
+session; Stop and reconcile it before explicitly rebinding while Off.
+
+Only committed source is copied into server-generated isolated checkouts; unrelated
+source edits, source remotes/hooks and credentials are not copied. Unsaved editor
+text is not uploaded implicitly. This is filesystem separation and cooperative
+source ownership, **not a security sandbox against malicious same-user processes**.
+
+An authenticated tick reserves a cycle UUID before submission, then acquires a
+canonical-source lease before the isolated Builder starts. The existing conservative
+adaptive assessment alone permits one fresh local Integrator. The bug prompt requires
+reproduction/correctness evidence; the performance prompt requires comparable
+before/after workload measurements and declared noise limits. Agent reports remain
+unverified claims, not machine-attested correctness or benchmark results.
+
+No-change cycles need a standalone `SPEC_MAINTENANCE_NO_CHANGE_V1` report claim plus
+an independent Git audit of the checkout/base. They alternate enabled modes and wait
+the configured gap (900 seconds by default; API range 60–86400). Errors back off to
+at most one hour without allocating a replacement ID. There is no cumulative
+session token/time budget or total-cycle cap. Usage remains unknown, not zero.
+
+Stop and source/spec-invalidated cycles bypass that scheduling delay on the next
+tick, including after backend restart. They request cancellation/reconciliation
+without waiting for a previous one-hour retry backoff. Each tick remains bounded;
+no new run is admitted by this exception, and ordinary enabled-work backoff and
+new-cycle cooldown remain in force. An unavailable remote still means unconfirmed
+cancellation, not a fabricated successful Stop.
+
+A finding or patch pauses the source for review. Closing the panel only stops UI
+polling. Turning Off persists generation revocation before cancellation I/O and
+prevents new implementation/publication admission. Turning on the other mode does
+not cancel the active mode. `stopping` is not proof of cancellation; an external
+issue or push already in flight cannot be undone by Stop.
+
+Private state uses existing owned, no-follow, bounded, 0600-file/0700-directory,
+fsynced atomic storage. The session record has additive optional last-milestone
+metadata; publication records have their own version and content fingerprint.
+
+## Exact milestone review
+
+After a durable completed cycle, the panel lets the operator prepare either:
+
+- **Commit and non-force push:** requires a completed Integrator and a nonempty
+  bounded source patch. No empty commits.
+- **Sanitized GitHub issue:** uses the exact operator-supplied title/body, not an
+  automatic dump of a private model report.
+
+Repository (`AI10x/...` or `AI10xDev/...`), branch and expected GitHub login are explicit;
+none is guessed from prose or the application's origin. The branch must already
+exist at the reviewed source base. Private-data disclosure is **not** implied by
+turning on a switch.
+
+The proposal displays destination/action, source base, exact patch, file modes,
+publication title/body, evidence and review fingerprint. Approval binds the session,
+stop generation, configured-source identity, saved-spec revision, artifact contents,
+evidence hash, target and action. The server checks the current artifact and evidence
+again before consuming the approval. Stale or duplicate/concurrent approval cannot
+create another publication invocation. Off, changed source/spec or a changed patch
+invalidates admission. Rejection and Request changes authorize no external action.
+Destination drafts are hidden while a proposal awaits review; request changes first.
+
+Approval requires explicit confirmation that correctness/measurement evidence and
+all displayed content/disclosure were reviewed. This is human validation, not an
+assertion that the backend ran the benchmark itself. Security-sensitive or private
+findings should remain local unless explicitly authorized for the exact destination.
+Known secret-like content, sensitive paths, binary/large files, symlinks, submodules
+and changed local Git configuration are refused by the bounded publication helper.
+These checks are defense in depth, not a comprehensive secret detector.
+
+### Supervision and one-shot effects
+
+Approval starts one **fresh supervised Integrator**, with a server-generated exact
+manifest in an immutable snapshot. Its handoff envelope explicitly identifies itself
+as a reviewed publication manifest, **not a model-produced Builder assessment**.
+It must invoke the fixed, hash-identified Python helper under normal coordinator
+command review. No delegation, model switching, persistent grants, unsupervised
+repository-save, rebase, source reset, deployment or force-push is authorized.
+
+The backend's generic publication RPC supports only inspection/reconciliation. It
+cannot execute the helper's publish operation. The helper's publication entry point
+requires the explicit reviewed-publication invocation inside that supervised run.
+The model's instruction following and the host coordinator remain part of the trust
+boundary; this is not a sandbox against an agent or user with arbitrary same-user
+filesystem/process authority.
+
+`maintenance-publication.py` verifies live GitHub login/type, repository identity,
+write access and remote branch base before external effects. GitHub CLI credentials
+stay in the existing CLI/process environment; a command-local gh credential helper
+supports Git HTTPS without global Git changes or token output.
+
+A private, exclusive, fsynced intent precedes any Git or GitHub mutation. Commit
+contents come from the reviewed manifest via a temporary index and Git plumbing,
+not a broad worktree stage; later worktree edits cannot silently enter the commit.
+The source worktree, deployed checkpoints and isolated checkout HEAD are not reset.
+The commit SHA is durable before non-force push. Issue creation carries an exact
+manifest marker; backend issue intent deduplication prevents re-approving the same
+repository/login/branch/title/body in this backend. These records must be retained.
+
+Publication invocations are terminal: the API/UI disallow continuation or reuse of
+that approval, even after the source reservation is released. Neither runner success
+nor its report establishes publication. Read-only reconciliation verifies the remote branch SHA or exact issue marker/title. Lost
+responses remain uncertain, with no blind re-post or push retry. Missing/corrupt
+journals, inaccessible GitHub or an issue outside the bounded recent-100 search
+remain unresolved; do not delete intent or fabricate success to unblock them.
+
+For a pushed commit, the next cycle waits until the configured source HEAD is the
+verified published commit. **Source refresh is operator-owned**: advance it safely
+through a separately reviewed operation; never reset dirty or running deployment
+files. Once publication and source revision are confirmed, the lease is released
+and the next tick uses a fresh checkout after the normal gap. An issue can resume
+without advancing HEAD. Off sessions stay Off after reconciliation.
+
+## Whole-session ownership, recovery and storage
+
+A durable owner manifest and `run-*` pointer live in the source's canonical Git
+`spec-harness` registry. Management acquires its exclusive flock. The pointer stays
+unresolved across stage gaps and publication review, so old launchers also fail
+closed instead of overlapping. New launchers admit only the owner's checkout.
+Other backends, ordinary builds, save and optimizer stages cannot steal this lease.
+There is no timeout-based lease stealing; partial/corrupt ownership is a blocker.
+
+**Reconcile stopped reservation** requires both switches Off, session version checks,
+the tick/admission gates, and source-side proof. An initial reservation with no durable
+job can be released only if its checkout does not exist and no source child is
+unresolved. Known completed non-publication runs can release ownership without
+deleting retained patches. Partial child claims, active/unresolved children and
+publication intents are not cleared by this recovery button. They need their actual
+run/external-effect evidence. A missing record alone is never used to retry a run.
+
+After a verified no-change cycle, pending adaptive admission is revoked before the
+clean checkout is audited again and retired under the exclusive source lease.
+Only that live owner's complete task checkout is deleted, using fd-based symlink-safe
+removal. Remote run files inside it are retired too; bounded backend output/report
+records remain available. Dirty, interrupted and published task checkouts are retained
+for inspection, never automatically erased as though empty. There is no broad source
+cleanup or unrelated artifact deletion.
+
+Admission checks require at least **256 MiB free on backend storage** and **1 GiB on
+the execution source**. These operational safety floors are not a session budget.
+Historical backend records and retained nonempty checkouts still consume space;
+capacity exhaustion pauses admission rather than pruning uncertain work. An operator
+must review/archive those records and patches when needed. Cleanup interrupted
+between remote deletion and the backend checkpoint may require stopped-reservation
+reconciliation; it never just launches a replacement cycle.
+
+## Authenticated API
+
+- `GET /api/maintenance/sessions`: state, source, usage-unknown, current/last milestone.
+- `PUT /api/maintenance/sessions`: versioned modes, saved name/revision, interval, resume.
+  An explicit `rebind: true` validates the saved document even while Off and requires
+  both existing modes Off with no reserved cycle. It cannot combine Stop and retarget
+  into one request. Ordinary Stop omits this flag and remains available after source
+  or document removal. Initial bindings are always validated; a changed binding
+  clears displayed report/run/milestone pointers but preserves historical records.
+- `POST /api/maintenance/tick` with `{}`: only recurring cycle-submission path.
+- `POST /api/maintenance/proposal`: session version, explicit repository/branch/login,
+  action (`issue` or `commit_push`), title/body. Preparing does not publish.
+- `POST /api/maintenance/review`: session version, exact review hash, decision
+  (`approve`, `reject`, `request_changes`), validation and disclosure confirmations.
+- `POST /api/maintenance/reconcile` with `{}`: read-only external-result verification.
+- `POST /api/maintenance/recover-reservation`: session version; both modes must be Off.
+
+GET/panel opening never dispatches. Backend restarts reconcile saved IDs; they do not
+resubmit a claimed publication or replace an unknown cycle.
+
+## Cron + systemd activation (not performed)
+
+The supplied `scripts/maintenance-dispatch.py`, `spec-maintenance-dispatch.service.in`
+and `spec-maintenance.cron.in` are inert. Cron checks once per minute by starting only
+the oneshot **user** service; it never runs a competing agent loop or systemd timer.
+Duplicate starts coalesce. Backend/user-bus failure has no unsupervised fallback.
+
+On the explicitly selected owning backend host/user, after separate command review:
+
+1. Keep switches Off. Confirm backend endpoint and source/spec. Install the dispatcher
+   at a reviewed absolute path and replace `@DISPATCHER@` in the unit.
+2. Provision an owned, unlinked regular 0600 JSON config outside repository/static
+   roots, with exactly `backend_url` and `token`. Use the existing backend bearer
+   token privately, never in argv, cron, unit contents, shell history, Git or reports.
+3. Install only this user's unit, reload the user manager, and test an Off tick.
+   Append only this task's line to the existing crontab; never replace other jobs.
+4. Verify user-bus access from cron, backend availability, Stop, restart and then
+   logout/reboot persistence. Lingering is not enabled automatically. A powered-off
+   machine cannot run the scheduler.
+5. Select the initial saved spec/source and explicit publication destination in the
+   panel, then enable only the desired review modes. Approve each milestone separately.
+
+A Unix username such as `root` is not a hostname or backend URL. Root is a privileged
+account, not a reason to guess a VM, grant blanket permissions or install a system-wide
+service instead. If root is the selected VM user, verify that host's root user-manager,
+user bus, credentials and backend endpoint through separately reviewed operations.
+Do not enable lingering, replace a root crontab or escalate the current local process
+merely because that remote username was supplied. The current build does not change
+the configured execution account; the UI displays the backend's configured source.
+
+The dispatcher uses HTTPS or loopback HTTP, disables redirects/environment proxies,
+keeps credentials in process memory and does not log backend bodies/private findings.
+For removal, persist Off and confirm owned work stopped, remove only the matching
+cron line and this user unit, then reload the user manager. Removing scheduler files
+alone does not revoke work. Never delete unresolved records as an uninstall shortcut.
+
+## Verification limits
+
+Rust workflow tests exercise the real embedded transport with fake SSH/staged runners.
+Python publication tests use temporary local Git repositories and fake GitHub APIs,
+including exact/scoped commits, identity mismatch, branch advancement, duplicate and
+uncertain issue/push outcomes and source refresh. Ownership tests cover a second
+backend, unknown children, Off recovery and clean-only retirement. Browser fixtures
+exercise exact review confirmations, rejection/revision, persisted modes, failure,
+keyboard/focus and mobile layouts. These are not live model/GitHub publication or
+systemd/cron/logout/reboot evidence. Actual activation remains blocked on selecting
+the concrete host/user/endpoint and initial maintained source/spec/destination.

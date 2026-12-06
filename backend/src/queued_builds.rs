@@ -154,6 +154,7 @@ pub(super) async fn enqueue(
     let jobs = recovery::restore(&app, &id)?;
     let parent = jobs.iter().find(|job| job.id == id).unwrap();
     if parent.repository_save
+        || parent.isolated.is_some()
         || parent.optimization
         || parent.name != input.name
         || app
@@ -264,6 +265,7 @@ pub(super) fn prepare(app: &App, id: &str) -> Result<Option<(String, String, Str
     let reason = if stopped(app, id)? {
         Some("Parent was stopped")
     } else if parent.repository_save
+        || parent.isolated.is_some()
         || parent.optimization
         || parent.name != saved.item.name
         || recovery::latest(app, &saved.item.name)?.as_deref() != Some(id)

@@ -137,6 +137,22 @@ impl Remote {
     }
 
     fn ssh(&self, script: String) -> Command {
+        // A durable isolated binding must not become a route through a replaced
+        // checkout/parent symlink on recovery, Stop, results or retained reads.
+        // Failed setup still has useful rejection records, so no ready marker is
+        // required here; only launching requires the complete source binding.
+        let script = if let Some((source, id)) = self.directory.rsplit_once("/.spec-isolated/")
+            && uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+        {
+            format!(
+                "for p in {} {}; do [ -d \"$p\" ] && [ ! -L \"$p\" ] && [ -O \"$p\" ] && [ \"$(stat -c %a -- \"$p\")\" = 700 ] || exit 125; done; {}",
+                quote(&format!("{source}/.spec-isolated")),
+                quote(&self.directory),
+                script,
+            )
+        } else {
+            script
+        };
         let mut command = Command::new(&self.binary);
         command.args([
             "-T",
@@ -255,6 +271,7 @@ impl Remote {
                 ""
             },
             0,
+            "",
         )
     }
 
@@ -283,6 +300,39 @@ impl Remote {
             profile_bytes,
             stage,
             handoff_bytes,
+            "",
+        )
+    }
+
+    /// Launch on a private checkout while holding the configured source's lock.
+    /// Lookup/cancel use the derived Remote saved by run_binding, not this source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn isolated_workflow_command(
+        &self,
+        bytes: usize,
+        id: &str,
+        name: &str,
+        session_id: &str,
+        profile_bytes: usize,
+        stage: &str,
+        handoff_bytes: usize,
+        checkout_id: &str,
+    ) -> Command {
+        self.staged_command(
+            bytes,
+            id,
+            name,
+            if session_id.is_empty() {
+                "build"
+            } else {
+                "continue"
+            },
+            session_id,
+            0,
+            profile_bytes,
+            stage,
+            handoff_bytes,
+            checkout_id,
         )
     }
 
@@ -298,9 +348,10 @@ impl Remote {
         profile_bytes: usize,
         stage: &str,
         handoff_bytes: usize,
+        checkout_id: &str,
     ) -> Command {
         self.ssh(format!(
-            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             quote(include_str!("remote-build.bash")),
             quote(&self.directory),
             bytes,
@@ -316,6 +367,7 @@ impl Remote {
             quote(include_str!("remote-provider.bash")),
             quote(stage),
             quote(&handoff_bytes.to_string()),
+            quote(checkout_id),
         ))
     }
 
@@ -583,6 +635,150 @@ impl Remote {
         })
         .await
         .unwrap_or_else(|_| Err("remote retained lookup timed out".to_owned()));
+        if result.is_err() {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            let _ = child.kill().await;
+        }
+        result
+    }
+
+    // This RPC deliberately has no publication operation. External mutations run
+    // only inside a separately approved supervised Integrator invocation.
+    pub async fn publication_read(
+        &self,
+        operation: &str,
+        plan: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        if !matches!(operation, "inspect" | "reconcile") {
+            return Err("Read-only operation required".into());
+        }
+        self.maintenance_request(
+            include_str!("maintenance-publication.py"),
+            &serde_json::json!({"operation":operation,"plan":plan}),
+        )
+        .await
+    }
+
+    pub async fn maintenance_source(
+        &self,
+        operation: &str,
+        session: &str,
+        checkout: &str,
+    ) -> Result<serde_json::Value, String> {
+        if !matches!(
+            operation,
+            "reserve" | "release" | "retire_clean" | "recover_unsubmitted"
+        ) {
+            return Err("Invalid source operation".into());
+        }
+        let script = format!(
+            "AUDIT_SOURCE = {}\n{}",
+            serde_json::to_string(include_str!("maintenance-audit.py")).unwrap(),
+            include_str!("maintenance-source.py")
+        );
+        self.maintenance_request(
+            &script,
+            &serde_json::json!({"operation":operation,"session":session,"checkout":checkout}),
+        )
+        .await
+    }
+
+    async fn maintenance_request(
+        &self,
+        script: &str,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use tokio::io::AsyncWriteExt;
+        let bytes = serde_json::to_vec(request).map_err(|_| "Invalid publication request")?;
+        if bytes.len() > 256 * 1024 {
+            return Err("Publication request too large".into());
+        }
+        let mut child = self
+            .ssh(format!(
+                "python3 -I -B -c {} {}",
+                quote(script),
+                quote(&self.directory)
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let pid = child.id().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut out = child.stdout.take().unwrap().take(256 * 1024 + 1);
+        let mut err = child.stderr.take().unwrap().take(4097);
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            let mut stdout = Vec::new(); let mut stderr = Vec::new();
+            let send = async move {
+                input.write_all(&bytes).await?;
+                input.shutdown().await?;
+                drop(input); // pipes need actual EOF before bounded Python reads complete
+                Ok::<(), std::io::Error>(())
+            };
+            let (a,b,c) = tokio::join!(send, out.read_to_end(&mut stdout), err.read_to_end(&mut stderr));
+            a.map_err(|_| "Publication request failed")?; b.map_err(|_| "Publication response failed")?; c.map_err(|_| "Publication response failed")?;
+            if stdout.len() > 256 * 1024 || stderr.len() > 4096 { return Err("Publication response exceeded limit".to_owned()); }
+            if !child.wait().await.map_err(|_| "Publication inspection failed")?.success() { return Err("Publication inspection unavailable; check source/base, artifact bounds and identity".into()); }
+            serde_json::from_slice(&stdout).map_err(|_| "Invalid publication response".into())
+        }).await.unwrap_or_else(|_| Err("Publication inspection timed out".into()));
+        if result.is_err() {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            let _ = child.kill().await;
+        }
+        result
+    }
+
+    pub async fn maintenance_clean(&self) -> Result<bool, String> {
+        let mut child = self
+            .ssh(format!(
+                "python3 -I -B -c {} {}",
+                quote(include_str!("maintenance-audit.py")),
+                quote(&self.directory)
+            ))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let pid = child.id().unwrap();
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut out = out.take(1025);
+            let mut err = err.take(4097);
+            let (a, b) = tokio::join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr));
+            a.map_err(|e| e.to_string())?;
+            b.map_err(|e| e.to_string())?;
+            if stdout.len() > 1024 || stderr.len() > 4096 {
+                return Err("Maintenance audit exceeded limit".into());
+            }
+            if !child.wait().await.map_err(|e| e.to_string())?.success() {
+                return Err("Maintenance audit unavailable".into());
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Audit {
+                clean: bool,
+            }
+            serde_json::from_slice::<Audit>(&stdout)
+                .map(|a| a.clean)
+                .map_err(|_| "Invalid maintenance audit".into())
+        })
+        .await
+        .unwrap_or_else(|_| Err("Maintenance audit timed out".into()));
         if result.is_err() {
             let _ = nix::sys::signal::killpg(
                 nix::unistd::Pid::from_raw(pid as i32),

@@ -455,5 +455,22 @@ input::placeholder { color: var(--subtle); opacity: 1; }
   .topbar { flex-wrap: wrap; }
 }
 
-.performance-placeholder { flex-shrink: 0; padding: 16px 24px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-wrap: anywhere; }
+/* Keep enough workspace height to switch focused files while this panel is open. */
+.performance-placeholder { flex-shrink: 0; max-height: min(65dvh, max(160px, calc(100dvh - 430px))); overflow: auto; padding: 16px 24px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-wrap: anywhere; }
 .performance-placeholder p { color: var(--muted); }
+.maintenance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.maintenance-controls label { display: flex; align-items: center; gap: 6px; }
+.maintenance-controls button { max-width: 100%; overflow-wrap: anywhere; }
+.maintenance-binding { margin-block: 12px; }
+.maintenance-binding label { display: grid; gap: 6px; max-width: 800px; }
+.maintenance-binding select { width: 100%; min-width: 0; padding: 8px; font: inherit; color: var(--text); background: var(--surface-deep); border: 1px solid var(--border); border-radius: 6px; }
+.maintenance-binding button { max-width: 100%; margin: 4px 8px 4px 0; overflow-wrap: anywhere; }
+.maintenance-binding select:focus-visible { outline: 2px solid var(--accent); }
+.maintenance-publication { border-top: 1px solid var(--border); margin-block: 16px; padding-block: 12px; }
+.maintenance-publication form { display: grid; gap: 10px; max-width: 800px; }
+.maintenance-publication form label { display: grid; gap: 4px; }
+.maintenance-publication input, .maintenance-publication select, .maintenance-publication textarea { max-width: 100%; min-width: 0; }
+.maintenance-publication pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30dvh; overflow: auto; }
+.maintenance-publication code { overflow-wrap: anywhere; }
+.maintenance-review { display: grid; gap: 10px; }
+.maintenance-review label { display: flex; align-items: start; gap: 8px; }

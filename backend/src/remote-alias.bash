@@ -158,7 +158,7 @@ Agent.md / AGENTS.md instructions and the repository save/commit workflow.
 Validate the edited changes appropriately. The repository-save button explicitly
 authorizes saving the edited changes with focused commit(s). Inspect git status,
 git diff (including staged changes), and git log before committing. Do not include
-secrets, session artifacts (.spec-runs/, .spec-output/, .performance-runs/,
+secrets, session artifacts (.spec-runs/, .spec-output/, .spec-isolated/, .performance-runs/,
 .performance-output/, .spec.lock), or unrelated
 edits. Do not push, amend, reset, change git config, or bypass hooks. Preserve
 unrelated edits. Report blockers and outcomes honestly, including validation or

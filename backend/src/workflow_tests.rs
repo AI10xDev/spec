@@ -1,6 +1,10 @@
 use super::*;
 #[path = "adaptive_workflow_tests.rs"]
 mod adaptive_workflow_tests;
+#[path = "isolated_workflow_tests.rs"]
+mod isolated_workflow_tests;
+#[path = "maintenance_workflow_tests.rs"]
+mod maintenance_workflow_tests;
 use serde_json::{Value, json as body};
 
 fn fixture(root: &FsPath) -> App {

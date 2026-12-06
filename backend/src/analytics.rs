@@ -47,6 +47,7 @@ pub(super) async fn report(
     if app.remote.is_some() || associated.is_some() || run_id.is_some() {
         let remote = retained_remote(&app, &name)?;
         if let Some(id) = run_id.or(associated).filter(|_| !browse) {
+            let remote = retained_run_remote(&app, &name, &id)?;
             result.report = Some(
                 remote
                     .retained(&name, Some(&id), true)

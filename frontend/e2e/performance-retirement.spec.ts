@@ -45,7 +45,7 @@ test("terminal handoff cache cannot erase an explicit missing-log warning or new
 
 for (const width of [320, 390, 1440]) {
   for (const execution of [false, true]) {
-    test(`local replacement lifecycle at ${width}px, execution=${execution}`, async ({ page, context }) => {
+    test(`maintenance panel lifecycle at ${width}px, execution=${execution}`, async ({ page, context }) => {
       const unexpected: string[] = []
       const errors: string[] = []
       context.on("page", child => child.on("pageerror", error => errors.push(error.message)))
@@ -55,6 +55,7 @@ for (const width of [320, 390, 1440]) {
         const path = new URL(request.url()).pathname
         if (request.method() === "GET") {
           if (path === "/api/config") return route.fulfill({ json: { execution, chat: false, completion: false } })
+          if (path === "/api/maintenance/sessions") return route.fulfill({ json: { session: null, source: execution ? "fixture:/source" : null, publication: "per_milestone_review", usage: null } })
           if (path === "/api/files") return route.fulfill({ json: ["one.md", "two.md"].map(name => ({ name, bytes: 4, modified: 0 })) })
           if (["/api/files/one.md", "/api/files/two.md"].includes(path)) return route.fulfill({ json: { name: path.split("/").at(-1), content: "Untouched editor", revision: "r1" } })
           if (path.endsWith("/run")) return route.fulfill({ json: null })
@@ -76,7 +77,7 @@ for (const width of [320, 390, 1440]) {
       for (const key of ["Enter", " ", "Enter"]) {
         await button.focus()
         await button.press(key)
-        await expect(panel).toContainText("Replacement functionality is not configured.")
+        await expect(panel).toContainText("Continuous, bounded source reviews.")
         const close = panel.getByRole("button", { name: "Close Performance" })
         await expect(close).toBeFocused()
         await close.press("Escape")
@@ -94,7 +95,7 @@ for (const width of [320, 390, 1440]) {
       await page.getByRole("button", { name: "Settings", exact: true }).click()
       await expect(button).toBeDisabled()
       await expect(panel).toHaveCount(0)
-      // Reload exercises unmount and removes local-only placeholder state.
+      // Reload exercises unmount; panel visibility is local, desired modes are server-owned.
       await page.reload()
       await expect(button).toBeEnabled()
       await expect(button).toHaveAttribute("aria-expanded", "false")

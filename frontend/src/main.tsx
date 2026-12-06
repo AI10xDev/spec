@@ -835,7 +835,7 @@ function App() {
       // Inspection never associates an unknown run or replaces an unrelated latest run.
       setOutputs((items) => Object.fromEntries(Object.entries(items).map(([name, previous]) => [name, previous.id === next.id ? updated(previous) : previous])))
     }} />
-    {performance && !settings && <PerformancePlaceholder onClose={() => { setPerformance(false); performanceButton.current?.focus() }} />}
+    {performance && !settings && <PerformancePlaceholder api={api} files={files} unsavedNames={tabs.filter(dirty).map(item => item.name)} selected={tab ? { name: tab.name, revision: tab.revision, dirty: dirty(tab) } : undefined} onClose={() => { setPerformance(false); performanceButton.current?.focus() }} />}
     {analytics && <Analytics api={api} active={active} onClose={() => setAnalytics(false)} />}
     {featureReview && <FeatureReview api={api} onClose={() => setFeatureReview(false)} />}
     {settings && <Settings api={api} onClose={() => setSettings(false)} onChanged={refreshConfig} />}

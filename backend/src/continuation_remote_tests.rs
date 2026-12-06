@@ -788,9 +788,10 @@ async fn workflow_capability_fails_closed_without_using_legacy_runner() {
             format!(
                 "spec() {{ touch \"$HOME/provider-started\"; }}\n{}\n",
                 if capability == "missing" {
-                    String::new()
+                    // Do not discover a real host-installed spec runner via PATH.
+                    "export SPEC_WORKFLOW_RUNNER=\"$HOME/missing-workflow-runner\""
                 } else {
-                    "export SPEC_WORKFLOW_RUNNER=\"$HOME/workflow-runner\"".into()
+                    "export SPEC_WORKFLOW_RUNNER=\"$HOME/workflow-runner\""
                 }
             ),
         )

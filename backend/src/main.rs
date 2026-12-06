@@ -37,13 +37,16 @@ mod completion;
 mod computeruse;
 mod feature_review;
 mod handoff;
+mod maintenance;
 mod memory;
+mod publication;
 mod queued_builds;
 mod realtime;
 mod recovery;
 mod remote;
 mod research;
 mod research_settings;
+mod run_binding;
 mod settings;
 mod storage;
 mod workflow;
@@ -95,6 +98,8 @@ struct Job {
     output: VecDeque<u8>,
     truncated: bool,
     remote_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    isolated: Option<run_binding::Isolated>,
     recover: bool,
     #[serde(default)]
     repository_save: bool,
@@ -196,6 +201,9 @@ impl Default for Continue {
 
 enum RunInput {
     Build(Run),
+    Isolated(Run),
+    Maintenance(String, maintenance::Cycle),
+    Publication(publication::Launch),
     Queued(String),
     RepositorySave(Run),
     Continue(String, String),
@@ -426,6 +434,13 @@ async fn start(State(app): State<App>, Json(input): Json<Run>) -> Result<Json<se
     start_run(app, RunInput::Build(input)).await
 }
 
+async fn start_isolated(
+    State(app): State<App>,
+    Json(input): Json<Run>,
+) -> Result<Json<serde_json::Value>> {
+    start_run(app, RunInput::Isolated(input)).await
+}
+
 async fn optimize(
     State(app): State<App>,
     Json(input): Json<OptimizeRequest>,
@@ -564,10 +579,39 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     }
     let repository_save = matches!(&input, RunInput::RepositorySave(_));
     let optimization = project_optimization || matches!(&input, RunInput::Optimize(_));
-    let remote = app.remote.as_ref().ok_or_else(|| Error(
+    let source_remote = app.remote.as_ref().ok_or_else(|| Error(
         if repository_save { StatusCode::FORBIDDEN } else { StatusCode::BAD_REQUEST },
         "Remote execution is disabled. Set SPEC_SSH_TARGET and SPEC_SSH_WORKSPACE on the local Rust server, then restart it.".into(),
     ))?;
+    let maintenance_id = match &input {
+        RunInput::Maintenance(_, cycle) => Some(cycle.id.clone()),
+        RunInput::Publication(launch) => Some(launch.id.clone()),
+        _ => None,
+    };
+    let mut isolated = match &input {
+        RunInput::Maintenance(_, cycle) => Some(cycle.binding.clone()),
+        RunInput::Publication(launch) => Some(launch.binding.clone()),
+        RunInput::Isolated(_) => Some(run_binding::Isolated::new(source_remote)),
+        _ => None,
+    };
+    // Select a parent's durable location before any continuation lookup or launch.
+    let mut remote = source_remote.clone();
+    if let RunInput::Continue(id, _) | RunInput::Approve(id) | RunInput::Adaptive(id) = &input {
+        let parent = recovery::load(&app, id)?;
+        if publication::terminal(&parent) {
+            return Err(Error(StatusCode::CONFLICT, "Publication invocations are terminal; reconcile the exact milestone, never continue or replay it".into()));
+        }
+        remote = run_binding::remote(&app, &parent).map_err(|e| {
+            if e.0 == StatusCode::BAD_GATEWAY {
+                Error(StatusCode::CONFLICT, e.1)
+            } else {
+                e
+            }
+        })?;
+        isolated = parent.isolated;
+    } else if let Some(binding) = &isolated {
+        remote = binding.resolve(source_remote)?;
+    }
     recovery::initialize(&app)?;
     let pending: Vec<_> = app
         .jobs
@@ -621,7 +665,8 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let adaptive = matches!(&input, RunInput::Adaptive(_));
     let approval = matches!(&input, RunInput::Approve(_) | RunInput::Adaptive(_));
     let mut handoff_mode = match &input {
-        RunInput::Build(input) => input.handoff_mode,
+        RunInput::Build(input) | RunInput::Isolated(input) => input.handoff_mode,
+        RunInput::Maintenance(..) => handoff::Mode::Adaptive,
         _ => handoff::Mode::Manual,
     };
     let mut stage = (!repository_save && !optimization).then(|| "builder".to_owned());
@@ -631,6 +676,20 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let mut queued_id = None;
     let mut continued_revision = None;
     let (name, content, session_id) = match input {
+        RunInput::Publication(launch) => {
+            queued_id = Some(launch.id);
+            stage = Some("integrator".into());
+            approved_handoff = Some(remote::BuildResult {
+                version: 1,
+                stage: "builder".into(),
+                report: publication::ENVELOPE.into(),
+            });
+            (launch.name, launch.snapshot, None)
+        }
+        RunInput::Maintenance(name, cycle) => {
+            queued_id = Some(cycle.id);
+            (name, cycle.snapshot, None)
+        }
         RunInput::Queued(id) => {
             let Some((name, content, child_id)) = queued_builds::prepare(&app, &id)? else {
                 return Ok(Json(serde_json::json!({"waiting": true})));
@@ -656,7 +715,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 None,
             )
         }
-        RunInput::Build(input) | RunInput::RepositorySave(input) => {
+        RunInput::Build(input) | RunInput::Isolated(input) | RunInput::RepositorySave(input) => {
             let document = read(&app.root, &input.name)?;
             if document.revision != input.revision {
                 return Err(Error(
@@ -747,6 +806,12 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             let _files = app.files.lock().unwrap();
             let jobs = recovery::restore(&app, &id)?;
             let job = jobs.iter().find(|job| job.id == id).unwrap();
+            if job.isolated != isolated || job.remote_identity != remote.identity() {
+                return Err(Error(
+                    StatusCode::CONFLICT,
+                    "Execution binding changed before approval".into(),
+                ));
+            }
             if adaptive {
                 handoff::require_adaptive(&app, job)?;
             }
@@ -772,6 +837,8 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         let mut blockers = jobs.iter().filter(|job| {
             (job.recover || job.attached)
                 && (queued_parent.is_some()
+                    || isolated.is_some()
+                    || job.isolated.is_some()
                     || repository_save
                     || optimization
                     || job.repository_save
@@ -806,6 +873,24 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     let (stop, mut stopped) = watch::channel(RunControl::Running);
     {
         let _files = app.files.lock().unwrap();
+        maintenance::admit(
+            &app,
+            maintenance_id.as_deref(),
+            parent_id.as_deref(),
+            adaptive,
+        )?;
+        if maintenance_id.is_some() {
+            match recovery::load(&app, &id) {
+                Err(Error(StatusCode::NOT_FOUND, _)) => {}
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(Error(
+                        StatusCode::CONFLICT,
+                        "Maintenance ID already submitted; reconcile instead of retrying".into(),
+                    ));
+                }
+            }
+        }
         let mut jobs = if approval {
             // Recheck under files -> jobs and retain both locks until the new
             // latest run is durable. Save and enqueue cannot invalidate approval.
@@ -851,6 +936,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             )?;
         }
         if !approval
+            && maintenance_id.is_none()
             && queued_parent.is_none()
             && session_id.is_none()
             && handoff_mode == handoff::Mode::Adaptive
@@ -879,6 +965,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             truncated: false,
             stop,
             remote_identity: remote.identity(),
+            isolated: isolated.clone(),
             recover: true,
             repository_save,
             optimization,
@@ -928,7 +1015,18 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     } else {
         "build"
     };
-    let mut command = if let Some(stage) = &stage {
+    let mut command = if let Some(binding) = &isolated {
+        source_remote.isolated_workflow_command(
+            content.len(),
+            &id,
+            &name,
+            session_id.as_deref().unwrap_or(""),
+            profile_bytes.len(),
+            stage.as_deref().unwrap(),
+            handoff_bytes.len(),
+            binding.checkout_id(),
+        )
+    } else if let Some(stage) = &stage {
         remote.workflow_command(
             content.len(),
             &id,
@@ -1151,7 +1249,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
             .into_owned(),
         truncated: job.truncated,
         recoverable: job.recover || (job.stage.is_some() && job.attached),
-        continuable: !job.repository_save && !job.optimization,
+        continuable: !job.repository_save && !job.optimization && !publication::terminal(&job),
         stage: job.stage.clone(),
         report: workflow::report(job),
         approvable: workflow::approvable(&app, job)?,
@@ -1181,16 +1279,7 @@ async fn output_log(
     let _guard = recovery::run_gate(&app, &id).await;
     drop(recovery::restore(&app, &id)?);
     let job = recovery::load(&app, &id)?;
-    let remote = app
-        .remote
-        .as_ref()
-        .filter(|remote| remote.identity() == job.remote_identity)
-        .ok_or_else(|| {
-            Error(
-                StatusCode::BAD_GATEWAY,
-                "Remote configuration does not match the saved run".into(),
-            )
-        })?;
+    let remote = run_binding::remote(&app, &job)?;
     let (mut status, bytes, truncated) = match remote.snapshot(&id, false, &name).await {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1206,7 +1295,9 @@ async fn output_log(
                     .into_owned(),
                 truncated: cached.truncated,
                 recoverable: cached.recover || (cached.stage.is_some() && cached.attached),
-                continuable: !cached.repository_save && !cached.optimization,
+                continuable: !cached.repository_save
+                    && !cached.optimization
+                    && !publication::terminal(cached),
                 stage: cached.stage.clone(),
                 report: workflow::report(cached),
                 approvable: workflow::approvable(&app, cached)?,
@@ -1214,7 +1305,7 @@ async fn output_log(
             })));
         }
     };
-    let result = workflow::result(remote, &id, &name, job.stage.as_deref(), &mut status).await;
+    let result = workflow::result(&remote, &id, &name, job.stage.as_deref(), &mut status).await;
     let terminal = status != "running" && !status.starts_with("unknown");
     let observed_at = memory::now();
     let session_id = if terminal
@@ -1290,7 +1381,7 @@ async fn output_log(
         status,
         output: String::from_utf8_lossy(&bytes).into_owned(),
         truncated,
-        continuable: !job.repository_save && !job.optimization,
+        continuable: !job.repository_save && !job.optimization && !publication::terminal(&job),
         stage: job.stage.clone(),
         report,
         approvable,
@@ -1335,7 +1426,7 @@ async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Json<s
     Ok(Json(response))
 }
 
-fn retained_remote<'a>(app: &'a App, name: &str) -> Result<&'a Remote> {
+fn retained_remote(app: &App, name: &str) -> Result<Remote> {
     read(&app.root, name)?;
     let remote = app.remote.as_ref().ok_or_else(|| {
         Error(
@@ -1343,15 +1434,26 @@ fn retained_remote<'a>(app: &'a App, name: &str) -> Result<&'a Remote> {
             "Remote execution is disabled".into(),
         )
     })?;
-    if let Some(id) = recovery::latest(app, name)?
-        && recovery::load(app, &id)?.remote_identity != remote.identity()
-    {
+    if let Some(id) = recovery::latest(app, name)? {
+        return run_binding::remote(app, &recovery::load(app, &id)?);
+    }
+    Ok(remote.clone())
+}
+
+fn retained_run_remote(app: &App, name: &str, id: &str) -> Result<Remote> {
+    read(&app.root, name)?;
+    if app.remote.is_none() {
         return Err(Error(
-            StatusCode::BAD_GATEWAY,
-            "Remote configuration does not match the saved run".into(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Remote execution is disabled".into(),
         ));
     }
-    Ok(remote)
+    match recovery::load(app, id) {
+        Ok(job) if job.name == name => run_binding::remote(app, &job),
+        Ok(_) => Err(invalid("Retained run filename mismatch")),
+        Err(Error(StatusCode::NOT_FOUND, _)) => retained_remote(app, name),
+        Err(e) => Err(e),
+    }
 }
 
 async fn retained_runs(
@@ -1373,7 +1475,7 @@ async fn retained_log(
     if !Uuid::parse_str(&id).is_ok_and(|uuid| uuid.to_string() == id) {
         return Err(invalid("Invalid run ID"));
     }
-    let remote = retained_remote(&app, &name)?;
+    let remote = retained_run_remote(&app, &name, &id)?;
     remote
         .retained(&name, Some(&id), false)
         .await
@@ -1383,6 +1485,25 @@ async fn retained_log(
 
 fn router(app: App) -> Router {
     Router::new()
+        .route("/api/isolated-runs", post(start_isolated))
+        .route(
+            "/api/maintenance/sessions",
+            get(maintenance::get).put(maintenance::update),
+        )
+        .route("/api/maintenance/tick", post(maintenance::tick))
+        .route(
+            "/api/maintenance/proposal",
+            post(publication::propose).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/maintenance/review",
+            post(publication::review).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/maintenance/reconcile", post(publication::reconcile))
+        .route(
+            "/api/maintenance/recover-reservation",
+            post(maintenance::recover_reservation),
+        )
         .route("/api/computeruse", get(computeruse::status))
         .route("/api/computeruse/file", get(computeruse::file))
         .route("/api/computeruse/push", post(computeruse::push))

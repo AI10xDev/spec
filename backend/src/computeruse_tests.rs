@@ -771,6 +771,7 @@ async fn computeruse_inflight_run_shutdown_and_disconnected_waiter_are_ordered()
                     output: VecDeque::new(),
                     truncated: false,
                     remote_identity: String::new(),
+                    isolated: None,
                     recover: true,
                     repository_save: false,
                     optimization: false,

@@ -10,6 +10,7 @@
 *.log
 .DS_Store
 /.spec-runs/
+/.spec-isolated/
 /.spec-settings-*/
 *.out
 __pycache__/

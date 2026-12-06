@@ -4,6 +4,14 @@ This describes the current staged implementation, not proof that an execution
 host or an older tagged Spec release has been upgraded. Repository-save, Optimize
 and Performance retain their separate behavior.
 
+## Isolated source-bound runs
+
+The opt-in authenticated `POST /api/isolated-runs` API uses these same staged
+safeguards in a private checkout, with an exclusive lease on the original source
+and durable checkout-bound recovery/Stop. See [Isolated execution](ISOLATED_EXECUTION.md)
+for its contract, validation and limits. It does not enable recurring maintenance
+or authorize milestone publication.
+
 ## Adaptive Handoff
 
 The editor visibly defaults new launch intents to **Auto when safe**. **Save & run**

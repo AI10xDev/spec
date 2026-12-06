@@ -1,0 +1,86 @@
+//! Durable execution location, not publication authority or stored credentials.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Isolated {
+    version: u8,
+    source_identity: String,
+    checkout_id: String,
+}
+
+impl Isolated {
+    pub fn new(source: &Remote) -> Self {
+        Self {
+            version: 1,
+            source_identity: source.identity(),
+            checkout_id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        recovery::valid_id(&self.checkout_id)?;
+        if self.version != 1
+            || self.source_identity.len() != 64
+            || !self.source_identity.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(invalid("Invalid isolated execution binding"));
+        }
+        Ok(())
+    }
+
+    pub fn checkout_id(&self) -> &str {
+        &self.checkout_id
+    }
+
+    pub fn resolve(&self, source: &Remote) -> Result<Remote> {
+        self.validate()?;
+        if source.identity() != self.source_identity {
+            return Err(Error(
+                StatusCode::BAD_GATEWAY,
+                "Remote configuration does not match the saved isolated source".into(),
+            ));
+        }
+        let mut remote = source.clone();
+        remote.directory = format!(
+            "{}/.spec-isolated/{}",
+            source.directory.trim_end_matches('/'),
+            self.checkout_id
+        );
+        Ok(remote)
+    }
+}
+
+pub(super) fn validate(job: &Job) -> Result<()> {
+    if let Some(binding) = &job.isolated {
+        binding.validate()?;
+        if job.repository_save || job.optimization || job.stage.is_none() {
+            return Err(invalid("Isolated bindings require staged builds"));
+        }
+    }
+    Ok(())
+}
+
+// Every operation on a known run uses this resolver, including terminal log reads.
+// A changed host/key/source fails closed, rather than using credentials from disk
+// or silently falling back to the current source's run directory.
+pub(super) fn remote(app: &App, job: &Job) -> Result<Remote> {
+    validate(job)?;
+    let source = app.remote.as_ref().ok_or_else(|| {
+        Error(
+            StatusCode::BAD_GATEWAY,
+            "Remote configuration does not match the saved run".into(),
+        )
+    })?;
+    let remote = match &job.isolated {
+        Some(binding) => binding.resolve(source)?,
+        None => source.clone(),
+    };
+    if remote.identity() != job.remote_identity {
+        return Err(Error(
+            StatusCode::BAD_GATEWAY,
+            "Remote configuration does not match the saved run".into(),
+        ));
+    }
+    Ok(remote)
+}

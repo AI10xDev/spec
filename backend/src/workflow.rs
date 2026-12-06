@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn validate(job: &Job) -> Result<()> {
+    run_binding::validate(job)?;
     let Some(stage) = job.stage.as_deref() else {
         if job.snapshot.is_some() || job.build_result.is_some() || job.approved_handoff.is_some() {
             return Err(invalid("Workflow metadata requires an explicit stage"));
@@ -54,17 +55,15 @@ pub(super) fn ready(app: &App, job: &Job) -> Result<bool> {
         || queued_builds::stopped(app, &job.id)?
         || validate(job).is_err()
         || report(job).is_none()
-        || app
-            .remote
-            .as_ref()
-            .is_none_or(|remote| remote.identity() != job.remote_identity)
+        || run_binding::remote(app, job).is_err()
     {
         return Ok(false);
     }
-    if !read(&app.root, &job.name)
-        .is_ok_and(|document| job.snapshot.as_deref() == Some(document.content.as_str()))
-        || queued_builds::pending(app, &job.id)?
-    {
+    let current = maintenance::snapshot_current(app, job)?.unwrap_or_else(|| {
+        read(&app.root, &job.name)
+            .is_ok_and(|document| job.snapshot.as_deref() == Some(document.content.as_str()))
+    });
+    if !current || queued_builds::pending(app, &job.id)? {
         return Ok(false);
     }
     Ok(recovery::latest(app, &job.name)?.as_deref() == Some(&job.id))
@@ -89,6 +88,7 @@ pub(super) fn require_approval(app: &App, job: &Job) -> Result<()> {
         || saved.snapshot != job.snapshot
         || saved.stage != job.stage
         || saved.remote_identity != job.remote_identity
+        || saved.isolated != job.isolated
     {
         return Err(Error(
             StatusCode::CONFLICT,

@@ -1378,6 +1378,7 @@ mod tests {
                     .collect(),
                 truncated: false,
                 remote_identity: "unused".into(),
+                isolated: None,
                 recover: true,
                 repository_save: false,
                 optimization: false,

@@ -1,5 +1,6 @@
 # SSH attachment: workspace, bytes, alias, supervisor, UUID, name, mode, repository probe,
-# session ID, config bytes, profile bytes, provider setup script, stage, handoff bytes.
+# session ID, config bytes, profile bytes, provider setup script, stage, handoff bytes,
+# optional server-generated isolated checkout UUID (never an arbitrary path).
 # Only an explicit C byte after all uploads cancels; EOF/signals detach after launch.
 set -eu
 umask 077
@@ -42,6 +43,24 @@ if [[ $mode == continue ]]; then
     mode=build
 else
     [[ -z $session_id ]] || exit 125
+fi
+admission_mode=$mode
+source_project=$(pwd -P)
+checkout_id=${15:-}
+isolated_new=
+[[ ! -e .spec-isolated-source && ! -L .spec-isolated-source ]] || {
+    printf '%s\n' '[remote] Isolated checkouts require their original source-bound launch protocol.' >&2
+    exit 125
+}
+if [[ -n $checkout_id ]]; then
+    [[ $mode == build && $checkout_id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 125
+    admission_mode=isolated
+    # Do not follow an operator/source-provided symlink or adopt a public folder.
+    mkdir -p -- .spec-isolated
+    [[ -d .spec-isolated && ! -L .spec-isolated && -O .spec-isolated && $(stat -c %a .spec-isolated) == 700 ]] || exit 125
+    if mkdir -- ".spec-isolated/$checkout_id" 2>/dev/null; then isolated_new=1; fi
+    [[ -d .spec-isolated/$checkout_id && ! -L .spec-isolated/$checkout_id && -O .spec-isolated/$checkout_id && $(stat -c %a ".spec-isolated/$checkout_id") == 700 ]] || exit 125
+    cd -- ".spec-isolated/$checkout_id"
 fi
 runs=.spec-runs
 mkdir -p -- "$runs"
@@ -122,7 +141,7 @@ completed() {
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 unset SPEC_OPTIM_WORKSPACE_LOCK SPEC_OPTIM_CONFIG
 unset SPEC_EXECUTION_PROFILE SPEC_EXECUTION_API_KEY
-project=$(pwd -P)
+project=$source_project
 command -v git >/dev/null || reject 'Missing required dependency: git'
 resolve_scope() {
     local project ancestor
@@ -160,8 +179,25 @@ mkdir -p -- "$registry"
 # locking, while all workspaces in a Git worktree use the same private registry.
 exec 9< "$lock"
 lock_mode=--shared
-[[ $mode == build ]] || lock_mode=--exclusive
+[[ $admission_mode == build ]] || lock_mode=--exclusive
 flock "$lock_mode" --nonblock 9 || reject 'Another harness is active for this repository; refusing to launch.'
+maintenance_record=
+if [[ -e $registry/maintenance-owner.json || -L $registry/maintenance-owner.json ]]; then
+    maintenance_owner=$(python3 -I -B -c '
+import json, os, stat, sys, uuid
+p, source, checkout = sys.argv[1:]
+s = os.lstat(p)
+assert stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and stat.S_IMODE(s.st_mode) == 0o600 and s.st_nlink == 1 and s.st_size <= 4096
+fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd) as f: value = json.load(f)
+assert set(value) == {"session", "checkout", "source"}
+assert str(uuid.UUID(value["session"])) == value["session"]
+assert value["source"] == source and value["checkout"] == checkout and checkout
+print(value["session"])
+' "$registry/maintenance-owner.json" "$source_project" "$checkout_id") || reject 'Source is reserved by maintenance; no matching checkout owner.'
+    maintenance_record="$registry/run-$maintenance_owner"
+    [[ -f $maintenance_record && ! -L $maintenance_record && -O $maintenance_record && $(stat -c %a -- "$maintenance_record") == 600 && $(stat -c %h -- "$maintenance_record") == 1 ]] || reject 'Maintenance reservation is incomplete.'
+fi
 if [[ $mode == optimize ]]; then
     # Children do not inherit fd 9; identify the supervisor's lock without reopening it.
     SPEC_OPTIM_WORKSPACE_LOCK=$(stat -Lc '%d:%i' /proc/self/fd/9)
@@ -173,7 +209,7 @@ read_record() {
         $(stat -c %h -- "$1") == 1 && $(stat -c %s -- "$1") -le 16384 ]] && {
         IFS= read -r -d '' prior && [[ $prior == /* ]] && {
             if IFS= read -r -d '' prior_mode; then
-                [[ $prior_mode == build || $prior_mode == repository-save || $prior_mode == optimize || $prior_mode == performance ]] &&
+                [[ $prior_mode == build || $prior_mode == isolated || $prior_mode == repository-save || $prior_mode == optimize || $prior_mode == performance ]] &&
                     ! IFS= read -r -d '' trailing && [[ -z $trailing ]]
             else
                 [[ -z $prior_mode ]] && prior_mode=legacy
@@ -187,11 +223,15 @@ for registry_scan in "$registry" ${git_directory:+"$git_directory/performance-ha
         reject 'Unsafe worktree harness registry; refusing to launch.'
     for record in "$registry_scan"/run-*; do
         [[ -e $record || -L $record ]] || continue
+        if [[ -n $maintenance_record && $record == "$maintenance_record" ]]; then
+            read_record "$record" && [[ $prior == "$source_project/.spec-isolated/.leases/$maintenance_owner" && $prior_mode == isolated ]] || reject 'Maintenance lease pointer changed.'
+            continue
+        fi
         if read_record "$record"; then
-            [[ $mode != build || $prior_mode != build ]] || continue
+            [[ $admission_mode != build || $prior_mode != build ]] || continue
             if completed "$prior"; then
                 # Shared readers leave retirement to the owner or an exclusive save.
-                [[ $mode == build ]] || rm -f -- "$record"
+                [[ $admission_mode == build ]] || rm -f -- "$record"
                 continue
             fi
         fi
@@ -225,7 +265,7 @@ while IFS= read -r -d '' legacy; do
             reject 'Unsafe legacy harness session; refusing to launch.'
         # Only positively identified builds can overlap; an unregistered legacy
         # spec session may have been an exclusive save or Performance run.
-        if [[ $mode == build ]] && read_record "$registry/${session##*/}" &&
+        if [[ $admission_mode == build ]] && read_record "$registry/${session##*/}" &&
             [[ $prior -ef $session && $prior_mode == build ]]; then
             continue
         fi
@@ -251,11 +291,34 @@ if [[ -n $registry ]]; then
     # for completion. Only a validated terminal session can retire this record.
     # Publish complete records atomically: normal builds scan under shared locks.
     record_tmp=$(mktemp "$registry/.pending-XXXXXXXX")
-    printf '%s\0%s\0' "$run_path" "$mode" > "$record_tmp"
+    printf '%s\0%s\0' "$run_path" "$admission_mode" > "$record_tmp"
     mv -T --no-clobber -- "$record_tmp" "$registry/run-$5"
     [[ ! -e $record_tmp ]] ||
         reject 'Duplicate worktree run ID; refusing to launch.'
     registry_record="$registry/run-$5"
+fi
+if [[ $admission_mode == isolated ]]; then
+    [[ -n $git_directory ]] || reject 'Isolated execution requires a source Git worktree.'
+    # The source lease is held before reading HEAD or creating any checkout.
+    # Copy only committed objects, not dirty files, hooks, credentials or remotes.
+    base=$(git -C "$source_project" rev-parse --verify 'HEAD^{commit}') || reject 'Source has no base commit.'
+    if [[ -n $isolated_new ]]; then
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c init.templateDir= init -q . || reject 'Cannot initialize isolated checkout.'
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -c protocol.file.allow=always fetch -q --no-tags "$source_project" "$base" || reject 'Cannot copy source commit.'
+        # Never let source-controlled content overwrite harness metadata.
+        reserved=$(git ls-tree --name-only "$base" -- .spec-runs .spec-isolated .spec-isolated-source .spec-isolated-source.tmp) || reject 'Cannot inspect source tree.'
+        [[ -z $reserved ]] || reject 'Source tracks reserved execution paths.'
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null checkout -q --detach "$base" || reject 'Cannot check out source commit.'
+        printf '%s\0%s\0%s\0' "$source_project" "$git_directory" "$base" > .spec-isolated-source.tmp
+        mv -T -- .spec-isolated-source.tmp .spec-isolated-source
+    else
+        [[ -f .spec-isolated-source && ! -L .spec-isolated-source && -O .spec-isolated-source && $(stat -c %a .spec-isolated-source) == 600 && $(stat -c %h .spec-isolated-source) == 1 && $(stat -c %s .spec-isolated-source) -le 16384 ]] || reject 'Checkout setup is incomplete or unsafe; no automatic repair.'
+        {
+            IFS= read -r -d '' bound_source && IFS= read -r -d '' bound_git && IFS= read -r -d '' bound_base &&
+            ! IFS= read -r -d '' trailing && [[ -z $trailing && $bound_source == "$source_project" && $bound_git == "$git_directory" && $bound_base == "$base" ]]
+        } < .spec-isolated-source || reject 'Source binding or base changed; start a new reviewed cycle.'
+        [[ -d .git && ! -L .git && -O .git && $(git rev-parse --show-toplevel) == "$(pwd -P)" && $(git rev-parse --verify HEAD) == "$base" ]] || reject 'Isolated checkout identity or HEAD changed.'
+    fi
 fi
 # Retain ordinary completed runs for seven days; keep full optimization reports.
 # Never prune a running supervisor.

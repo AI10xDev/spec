@@ -266,7 +266,9 @@ pub(super) fn revoke(app: &App, id: &str, reason: &str) -> Result<()> {
 pub(super) fn revoke_file(app: &App, name: &str, next: &str) -> Result<()> {
     if let Some(id) = recovery::latest(app, name)? {
         let job = recovery::load(app, &id)?;
-        if job.snapshot.as_deref().is_some_and(|s| s != next) {
+        let unchanged_maintenance = maintenance::snapshot_current(app, &job)? == Some(true)
+            && read(&app.root, name).is_ok_and(|document| document.content == next);
+        if !unchanged_maintenance && job.snapshot.as_deref().is_some_and(|s| s != next) {
             revoke(app, &id, "saved_spec_changed")?;
         }
     }
@@ -301,12 +303,7 @@ pub(super) fn require_adaptive(app: &App, job: &Job) -> Result<()> {
     }
     let report = workflow::report(job).unwrap();
     let (status, reason) = match parse(&report, &job.id, job.snapshot.as_deref().unwrap()) {
-        Ok(a)
-            if app
-                .remote
-                .as_ref()
-                .is_some_and(|r| a.workspace == r.directory) =>
-        {
+        Ok(a) if run_binding::remote(app, job).is_ok_and(|r| a.workspace == r.directory) => {
             decision(&a)
         }
         Ok(_) => ("awaiting_review", "workspace_binding_mismatch"),
@@ -415,11 +412,7 @@ pub(super) async fn dispatch(app: &App) -> Result<()> {
             let _files = app.files.lock().unwrap();
             let jobs = recovery::restore(app, &id)?;
             let job = jobs.iter().find(|j| j.id == id).unwrap();
-            if app
-                .remote
-                .as_ref()
-                .is_none_or(|r| r.identity() != job.remote_identity)
-            {
+            if run_binding::remote(app, job).is_err() {
                 revoke(app, &id, "remote_changed")?;
                 continue;
             }
@@ -429,11 +422,7 @@ pub(super) async fn dispatch(app: &App) -> Result<()> {
             let _files = app.files.lock().unwrap();
             let jobs = recovery::restore(app, &id)?;
             let job = jobs.iter().find(|j| j.id == id).unwrap();
-            if app
-                .remote
-                .as_ref()
-                .is_none_or(|r| r.identity() != job.remote_identity)
-            {
+            if run_binding::remote(app, job).is_err() {
                 revoke(app, &id, "remote_changed")?;
                 false
             } else if job.recover || job.attached || job.dirty || job.persistence_error.is_some() {
