@@ -53,6 +53,47 @@ const buttonName = "Use recommended & continue"
 const savedBuild = { parent_id: running.id, name: "first.md", revision: "acknowledged-snapshot", status: "waiting" }
 const builder = { ...completed, stage: "builder" as const, approvable: true, report: "Validated builder plan\nImplement <safely> and verify end-to-end.", truncated: true }
 
+for (const wake of ["focus", "online", "pageshow", "visibilitychange", "deadline"]) {
+  test(`stalled output polling recovers on ${wake} without relaunching`, async ({ page }) => {
+    await page.clock.install()
+    const initial = { ...running, stage: "builder" as const, output: "# Todos (Builder)\n[ ] Verify recovery\n\n" }
+    const { writes, errors } = await workspace(page, initial)
+    let reads = 0
+    let release!: () => void
+    const stalled = new Promise<void>(resolve => { release = resolve })
+    await page.route("**/api/runs/prior-harness", async route => {
+      if (++reads === 1) {
+        await stalled
+        // An obsolete response must not roll the UI back after reconnection.
+        await route.fulfill({ json: initial }).catch(() => {})
+      } else {
+        await route.fulfill({ json: { ...initial, output: "# Todos (Builder)\n[✓] Verify recovery\n\nRecovered log after inactivity" } })
+      }
+    })
+    await expect.poll(() => reads).toBe(1)
+    if (wake === "deadline") {
+      await page.clock.runFor(60_100)
+      await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).toContainText("connection unavailable")
+      await expect(page.getByLabel("Run output")).toHaveText(initial.output)
+      await page.clock.runFor(2600)
+    } else {
+      await page.evaluate(event => {
+        if (event === "visibilitychange") document.dispatchEvent(new Event(event))
+        else window.dispatchEvent(new Event(event))
+      }, wake)
+    }
+    try {
+      await expect(page.getByLabel("Run output")).toContainText("Recovered log after inactivity")
+      await expect(page.getByRole("region", { name: "Build progress for first.md", exact: true }).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100")
+      await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).not.toContainText("connection unavailable")
+    } finally { release() }
+    await expect(page.getByLabel("Run output")).toContainText("Recovered log after inactivity")
+    await expect(page.getByRole("textbox", { name: "Edit first.md" })).toHaveValue("Saved first.md")
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 async function workspace(page: Page, output: (Output & { continuable?: boolean }) | null = completed, execution = true, mode: "manual" | "adaptive" = "manual") {
   const writes: { path: string; method: string; body: unknown }[] = []
   const dialogs: string[] = []

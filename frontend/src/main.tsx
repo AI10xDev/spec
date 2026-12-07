@@ -18,6 +18,7 @@ import { ActiveRuns } from "./active-runs"
 import { RecoveryNotice } from "./recovery-notice"
 import { OutputWindow } from "./output-window"
 import { OutputDownload } from "./output-download"
+import { readWithDeadline } from "./read-deadline"
 import "./style.css"
 import "./tab-order.css"
 
@@ -86,6 +87,7 @@ function App() {
   const [queuedBuilds, setQueuedBuilds] = useState<QueuedBuild[] | null>(null)
   const [queueError, setQueueError] = useState("")
   const [queueRefresh, setQueueRefresh] = useState(0)
+  const [readRefresh, setReadRefresh] = useState(0)
   const [performance, setPerformance] = useState(false)
   const [activeRuns, setActiveRuns] = useState(false)
   const activeRunsButton = useRef<HTMLButtonElement>(null)
@@ -170,22 +172,25 @@ function App() {
       stoppedIds.current.add(id)
       setQueuedFeedback((items) => ({ ...items, ...(items[id] ? { [id]: { ...items[id], paused: "Stop requested. Queued feedback will not resume this run." } } : {}) }))
     }
-    const response = await fetch(`/api${path}`, {
-      method: body === undefined ? "GET" : method,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    })
-    if (!response.ok) {
-      const text = await response.text()
-      const message = (() => {
-        try { return (JSON.parse(text) as { error?: string }).error ?? text } catch { return text }
-      })()
-      throw Object.assign(new Error(message || `HTTP ${response.status}`), { status: response.status })
+    const request = async (signal?: AbortSignal): Promise<T> => {
+      const response = await fetch(`/api${path}`, {
+        method: body === undefined ? "GET" : method,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      })
+      if (!response.ok) {
+        const text = await response.text()
+        const message = (() => {
+          try { return (JSON.parse(text) as { error?: string }).error ?? text } catch { return text }
+        })()
+        throw Object.assign(new Error(message || `HTTP ${response.status}`), { status: response.status })
+      }
+      const result = await response.json()
+      if (typeof result?.queue_error === "string") setError(`Stop requested, but queued build revocation could not be confirmed: ${result.queue_error}. Check the saved build queue before leaving.`)
+      return result as T
     }
-    const result = await response.json()
-    if (typeof result?.queue_error === "string") setError(`Stop requested, but queued build revocation could not be confirmed: ${result.queue_error}. Check the saved build queue before leaving.`)
-    return result as T
+    return body === undefined ? readWithDeadline(request, signal) : request(signal)
   }
 
   function fail(error: unknown) {
@@ -247,16 +252,35 @@ function App() {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [connected, computeruseAvailable, token])
+  }, [connected, computeruseAvailable, token, readRefresh])
 
   const refreshCapabilities = useEffectEvent(() => {
     void refreshConfig().catch(() => { /* Retain capabilities on transient focus refresh failures. */ })
   })
   useEffect(() => {
     if (!connected) return
-    const focus = () => refreshCapabilities()
-    window.addEventListener("focus", focus)
-    return () => window.removeEventListener("focus", focus)
+    let timer: ReturnType<typeof setTimeout>
+    const resume = () => {
+      if (document.hidden) return
+      // Coalesce focus/visibility/pageshow on the same wake. Restart only reads;
+      // old requests are aborted and cannot overwrite the refreshed snapshots.
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        setReadRefresh(value => value + 1)
+        refreshCapabilities()
+      }, 100)
+    }
+    window.addEventListener("focus", resume)
+    window.addEventListener("online", resume)
+    window.addEventListener("pageshow", resume)
+    document.addEventListener("visibilitychange", resume)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener("focus", resume)
+      window.removeEventListener("online", resume)
+      window.removeEventListener("pageshow", resume)
+      document.removeEventListener("visibilitychange", resume)
+    }
   }, [connected])
 
   useEffect(() => {
@@ -324,10 +348,11 @@ function App() {
   useEffect(() => {
     // Let an explicit disk read finish without a poll invalidating its result.
     let cancelled = false
+    const controller = new AbortController()
     const timers: ReturnType<typeof setTimeout>[] = []
     async function poll(output: Output) {
       try {
-        const next = await api<Output>(`/runs/${output.id}`)
+        const next = await api<Output>(`/runs/${output.id}`, undefined, "GET", controller.signal)
         if (cancelled) return
         setOutputs((items) => {
           const previous = items[next.name]
@@ -345,7 +370,7 @@ function App() {
           return { ...items, [next.name]: output }
         })
         if (next.handoff?.child_id && next.handoff.status === "started") {
-          const child = await api<Output>(`/runs/${next.handoff.child_id}`)
+          const child = await api<Output>(`/runs/${next.handoff.child_id}`, undefined, "GET", controller.signal)
           if (cancelled || child.name !== next.name) return
           setOutputs((items) => items[next.name]?.id === next.id ? { ...items, [next.name]: child } : items)
         } else if (next.recoverable || pendingHandoff(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
@@ -362,8 +387,8 @@ function App() {
     for (const item of Object.values(outputs)) {
       if ((item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started") && loadingOutput?.id !== item.id) void poll(item)
     }
-    return () => { cancelled = true; timers.forEach(clearTimeout) }
-  }, [pendingRuns, loadingOutput, token])
+    return () => { cancelled = true; controller.abort(); timers.forEach(clearTimeout) }
+  }, [pendingRuns, loadingOutput, token, readRefresh])
 
   const associateQueuedBuilds = useEffectEvent(async (items: QueuedBuild[], signal: AbortSignal) => {
     for (const item of items) {
@@ -400,7 +425,7 @@ function App() {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [connected, token, queueRefresh])
+  }, [connected, token, queueRefresh, readRefresh])
 
   const dispatchQueuedFeedback = useEffectEvent(() => {
     if (!connected || !execution || busy || submitting.current || settings || analytics) return
@@ -433,10 +458,11 @@ function App() {
   useEffect(() => {
     if (!connected || !execution || chatName || busy) return
     let cancelled = false
+    const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
-        const next = await api<Repository>("/repository")
+        const next = await api<Repository>("/repository", undefined, "GET", controller.signal)
         if (cancelled) return
         setRepository(next)
         setRepositoryError("")
@@ -449,8 +475,8 @@ function App() {
       if (!cancelled) timer = setTimeout(poll, 5000)
     }
     void poll()
-    return () => { cancelled = true; clearTimeout(timer) }
-  }, [connected, execution, busy, fileOutput?.id, fileOutput?.status, token])
+    return () => { cancelled = true; controller.abort(); clearTimeout(timer) }
+  }, [connected, execution, busy, fileOutput?.id, fileOutput?.status, token, readRefresh])
 
   async function recoverOutput(name: string, fromLog = false) {
     const previous = outputs[name]

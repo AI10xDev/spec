@@ -1,0 +1,1 @@
+There's some type of broken pipe in the SSH connection - perform some debugging tests: there's no feedback in progress and logs output - once returning to the session from being inactive for a while 
