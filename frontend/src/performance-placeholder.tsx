@@ -18,8 +18,8 @@ export function PerformanceButton({ buttonRef, open, disabled, onClick }: {
   return <button ref={buttonRef} type="button" className="primary" title="performance" aria-expanded={open} aria-controls="performance-placeholder" disabled={disabled} onClick={onClick}>Performance</button>
 }
 
-export function PerformancePlaceholder({ api, selected, files = [], unsavedNames = [], onClose }: {
-  api: Api; selected?: { name: string; revision: string | null; dirty: boolean }
+export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onClose }: {
+  api: Api
   files?: { name: string }[]; unsavedNames?: string[]; onClose: () => void
 }) {
   const close = useRef<HTMLButtonElement>(null)
@@ -32,8 +32,8 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
   const updating = useRef(false)
   const alive = useRef(true)
   const session = view?.session
-  // Empty choice means the current editor focus, not a permanently guessed filename.
-  // Neither focus changes nor choosing a file changes an existing server binding.
+  // Only an explicit saved-file choice can create a binding. Editor focus is
+  // independent, and choosing a file never changes an existing server binding.
   const [choice, setChoice] = useState("")
   const [savedChoice, setSavedChoice] = useState<{ name: string; revision: string } | null>(null)
   const [selectionError, setSelectionError] = useState("")
@@ -49,11 +49,9 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
     }).catch(e => { if (!controller.signal.aborted) setSelectionError(String(e)) })
     return () => controller.abort()
   }, [choice, selectionRefresh])
-  const candidate = choice
-    ? files.some(f => f.name === choice) && savedChoice?.name === choice
-      ? { ...savedChoice, dirty: unsavedNames.includes(choice) || (selected?.name === choice && selected.dirty) }
-      : null
-    : selected
+  const candidate = choice && files.some(f => f.name === choice) && savedChoice?.name === choice
+    ? { ...savedChoice, dirty: unsavedNames.includes(choice) }
+    : null
   const selectionLocked = busy || !!session?.cycle || !!session?.bug_review || !!session?.performance_review
   useEffect(() => {
     alive.current = true
@@ -145,10 +143,10 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
       <div className="maintenance-binding">
         <label htmlFor="maintenance-spec-choice">Spec to maintain</label>
         <select id="maintenance-spec-choice" value={choice} disabled={selectionLocked} onChange={e => setChoice(e.target.value)}>
-          <option value="">Current editor focus{selected ? `: ${selected.name}` : " (open a spec or choose a saved file)"}</option>
+          <option value="">Select a saved spec…</option>
           {files.map(file => <option key={file.name} value={file.name}>{file.name} — saved file{unsavedNames.includes(file.name) ? " (unsaved editor changes)" : ""}</option>)}
         </select>
-        <p>Focused spec: {selected?.name ?? "None"}. Bind its saved revision, or choose another saved file without changing the editor.</p>
+        <p>Choose a saved spec explicitly, then bind its saved revision. The editor’s focused tab is never selected automatically.</p>
         <p>Binding keeps both reviews Off. The switches control the bound spec; changing editor tabs never retargets a session. Stop and reconcile owned work before rebinding.</p>
         {selectionError && <p role="alert">{selectionError}</p>}
         {choice && !candidate && !selectionError && <p role="status">Loading saved selection, or file no longer listed. Refresh the file list if needed.</p>}

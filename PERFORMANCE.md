@@ -1,11 +1,16 @@
-# Performance retirement
+# Performance maintenance and legacy retirement
 
-The header **Performance** button is a local placeholder for future functionality.
+The header **Performance** button opens the continuous maintenance panel.
 Click, Enter or Space opens it; **Close Performance** or Escape inside the panel
-closes it and returns focus. Settings disables the button. No project selection,
-search, recovery, polling, cancellation, API calls or workload execution is attached.
-The typed callback and React event lifecycle live in
-`frontend/src/performance-placeholder.tsx`; no perpetual event loop is used.
+closes it and returns focus. Settings disables the button. Choose a saved spec
+explicitly in **Spec to maintain**, then **Bind selected saved spec** to capture its
+saved revision with both reviews Off. There is no editor-focus fallback. Selection
+alone never binds or launches work; existing sessions and Stop survive panel closure.
+The panel reads `/api/maintenance/sessions` and provides persistent review switches,
+Stop and separate milestone publication review. Scheduler installation is separate.
+See [Continuous maintenance](docs/MAINTENANCE.md) for safeguards and operation.
+The typed callback and React event lifecycle remain in
+`frontend/src/performance-placeholder.tsx`.
 
 The old `/api/performance`, `/api/performance/runs`, run-detail/cancel and
 `/api/projects/search` routes are unregistered (404). The `performance` remote

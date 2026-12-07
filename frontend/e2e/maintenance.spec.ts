@@ -42,6 +42,7 @@ test("independent desired modes persist across panel closure and reload; failed 
   const bugs = page.getByRole("switch", { name: "Bug review", exact: true })
   const perf = page.getByRole("switch", { name: "Performance review", exact: true })
   await expect(bugs).not.toBeChecked(); await expect(perf).not.toBeChecked()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("a.md")
   await page.getByRole("button", { name: "Bind selected saved spec: a.md" }).click()
   // Persisted switches intentionally do not optimistically change on click.
   await bugs.click(); await expect(bugs).toBeChecked(); await expect(perf).not.toBeChecked()

@@ -11,12 +11,12 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await server?.close() })
 
-async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean } = {}) {
+async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; invalidB?: boolean } = {}) {
   let session: MaintenanceSession | null = null
   const writes: Record<string, unknown>[] = []
   let releaseB!: () => void
   const blocked = new Promise<void>(resolve => { releaseB = resolve })
-  const observed = { requestedB: false, returnedB: false }
+  const observed = { requestedB: false, returnedB: false, deletedB: false }
   await page.route("**/api/**", async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -31,13 +31,15 @@ async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean }
       return route.fulfill({ json: { session, source: "root@vm-fixture:/source", publication: "per_milestone_review", usage: null } })
     }
     if (path === "/api/config") return route.fulfill({ json: { execution: true, chat: false, completion: false } })
-    if (path === "/api/files") return route.fulfill({ json: ["a.md", "b.md", "c.md"].map(name => ({ name, bytes: 12, modified: 0 })) })
+    if (path === "/api/files") return route.fulfill({ json: ["a.md", "b.md", "c.md"].filter(name => name !== "b.md" || !observed.deletedB).map(name => ({ name, bytes: 12, modified: 0 })) })
     for (const name of ["a.md", "b.md", "c.md"]) {
       if (path === `/api/files/${name}` && request.method() === "GET") {
         if (name === "b.md") {
           observed.requestedB = true
           if (options.holdB) await blocked
           if (options.failB) return route.fulfill({ status: 503, json: { error: "Saved selection unavailable" } })
+          if (observed.deletedB) return route.fulfill({ status: 404, json: { error: "Saved file deleted" } })
+          if (options.invalidB) return route.fulfill({ json: { name, revision: null, content: "No saved revision" } })
         }
         await route.fulfill({ json: { name, revision: `r-${name}`, content: `Saved ${name}\n` } }).catch(error => {
           if (!(options.holdB && name === "b.md")) throw error // deliberate aborted request
@@ -56,18 +58,20 @@ async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean }
   return { writes, releaseB, observed }
 }
 
-test("focused spec is the default; explicit saved-file binding stays Off and does not retarget with tabs", async ({ page }) => {
+test("explicit saved-file binding stays Off and does not retarget with tabs or panel reopening", async ({ page }) => {
   const { writes } = await fixture(page)
   await page.getByRole("button", { name: "Performance", exact: true }).click()
   const choice = page.getByLabel("Spec to maintain", { exact: true })
   const bound = page.getByLabel("Bound maintenance spec")
   await expect(choice).toHaveValue("")
   await expect(page.getByRole("switch", { name: "Bug review", exact: true })).toBeDisabled()
+  await choice.selectOption("a.md")
   await page.getByRole("button", { name: "Bind selected saved spec: a.md" }).click()
   await expect(bound).toHaveText("a.md")
   expect(writes[0]).toMatchObject({ name: "a.md", revision: "r-a.md", rebind: true, bug_review: false, performance_review: false })
   await page.getByRole("tabpanel").getByRole("button", { name: /b.md/ }).click()
-  await expect(page.getByRole("button", { name: "Bind selected saved spec: b.md" })).toBeEnabled()
+  await expect(choice).toHaveValue("a.md")
+  await expect(page.getByRole("button", { name: "Bind selected saved spec: a.md" })).toBeEnabled()
   await expect(bound).toHaveText("a.md")
   expect(writes).toHaveLength(1)
   await choice.selectOption("c.md")
@@ -76,6 +80,12 @@ test("focused spec is the default; explicit saved-file binding stays Off and doe
   await page.getByRole("button", { name: "Bind selected saved spec: c.md" }).click()
   await expect(bound).toHaveText("c.md")
   await expect(page.getByRole("textbox", { name: "Edit b.md", exact: true })).toHaveValue("Saved b.md\n")
+  await page.getByRole("button", { name: "Close Performance" }).click()
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await expect(choice).toHaveValue("")
+  await expect(bound).toHaveText("c.md")
+  await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
+  expect(writes).toHaveLength(2)
   const bugs = page.getByRole("switch", { name: "Bug review", exact: true })
   await bugs.click(); await expect(bugs).toBeChecked()
   await expect(choice).toBeDisabled()
@@ -83,23 +93,28 @@ test("focused spec is the default; explicit saved-file binding stays Off and doe
   await page.reload()
   await page.getByRole("button", { name: "Performance", exact: true }).click()
   await expect(bound).toHaveText("c.md")
+  await expect(choice).toHaveValue("")
   await expect(bugs).toBeChecked()
   await page.getByRole("button", { name: "Stop both reviews" }).click()
   await expect(bugs).not.toBeChecked()
   expect(writes.at(-1)).toMatchObject({ name: "c.md", bug_review: false, performance_review: false, rebind: false })
 })
 
-test("unsaved focused text cannot be bound; another saved file does not overwrite the draft", async ({ page }) => {
+test("unsaved selected text cannot be bound even in an inactive tab; another saved file preserves the draft", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") })
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"))
   const { writes } = await fixture(page)
   await page.getByRole("textbox", { name: "Edit a.md", exact: true }).fill("Unsaved draft")
   await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("a.md")
   await expect(page.getByRole("button", { name: "Bind selected saved spec: a.md" })).toBeDisabled()
   await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Unsaved text is not uploaded")
+  await page.getByRole("tabpanel").getByRole("button", { name: /c.md/ }).click()
+  await expect(page.getByRole("button", { name: "Bind selected saved spec: a.md" })).toBeDisabled()
   await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
   await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
   await expect(page.getByLabel("Bound maintenance spec")).toHaveText("b.md")
+  await page.getByRole("navigation", { name: "Editor tabs" }).getByRole("button", { name: /^a.md/ }).click()
   await expect(page.getByRole("textbox", { name: "Edit a.md", exact: true })).toHaveValue("Unsaved draft")
   expect(writes).toHaveLength(1)
   expect(writes[0]).toMatchObject({ name: "b.md", revision: "r-b.md", rebind: true })
@@ -131,5 +146,73 @@ test("failed saved-file lookup never falls back silently to the focused spec", a
   await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
   expect(writes).toHaveLength(0)
   await page.getByLabel("Spec to maintain", { exact: true }).selectOption("")
-  await expect(page.getByRole("button", { name: "Bind selected saved spec: a.md" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
+  expect(writes).toHaveLength(0)
+})
+
+test("strict selection requires an explicit saved file before binding", async ({ page }) => {
+  const { writes } = await fixture(page)
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("Not bound")
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  const bind = page.getByRole("button", { name: /^Bind selected saved spec/ })
+  await expect(choice).toHaveValue("")
+  await expect(bind).toBeDisabled()
+  await expect(choice.getByRole("option", { name: /^Current editor focus/ })).toHaveCount(0)
+  await page.getByRole("tabpanel").getByRole("button", { name: /b.md/ }).click()
+  await expect(bind).toBeDisabled()
+  expect(writes).toHaveLength(0)
+  await choice.selectOption("a.md")
+  await expect(bind).toBeEnabled()
+  await bind.click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("a.md")
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ name: "a.md", revision: "r-a.md", rebind: true, bug_review: false, performance_review: false })
+  await expect(page.getByRole("textbox", { name: "Edit b.md", exact: true })).toHaveValue("Saved b.md\n")
+})
+
+test("clearing a pending selection discards its late response without fallback", async ({ page }) => {
+  const { writes, releaseB, observed } = await fixture(page, { holdB: true })
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  await choice.selectOption("b.md")
+  await expect.poll(() => observed.requestedB).toBe(true)
+  const bind = page.getByRole("button", { name: /^Bind selected saved spec/ })
+  await expect(bind).toBeDisabled()
+  await choice.selectOption("")
+  releaseB()
+  await expect.poll(() => observed.returnedB).toBe(true)
+  await expect(bind).toBeDisabled()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("Not bound")
+  expect(writes).toHaveLength(0)
+})
+
+test("a saved-file response without a revision cannot bind", async ({ page }) => {
+  const { writes } = await fixture(page, { invalidB: true })
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  await expect(page.getByRole("alert")).toContainText("Saved file identity unavailable")
+  await expect(page.getByRole("button", { name: /^Bind selected saved spec/ })).toBeDisabled()
+  expect(writes).toHaveLength(0)
+})
+
+test("a deleted saved selection cannot bind after lookup or file-list refresh", async ({ page }) => {
+  const { writes, observed } = await fixture(page)
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  const bind = page.getByRole("button", { name: /^Bind selected saved spec/ })
+  await expect(bind).toBeEnabled()
+  observed.deletedB = true
+  await page.getByRole("button", { name: "Refresh saved selection" }).click()
+  await expect(page.getByRole("alert")).toContainText("Saved file deleted")
+  await expect(bind).toBeDisabled()
+  // A formerly valid response also becomes unusable when the file leaves the list.
+  observed.deletedB = false
+  await page.getByRole("button", { name: "Refresh saved selection" }).click()
+  await expect(bind).toBeEnabled()
+  observed.deletedB = true
+  await page.getByRole("button", { name: "Refresh file list", exact: true }).click()
+  await expect(page.getByLabel("Spec to maintain", { exact: true }).getByRole("option", { name: /^b.md/ })).toHaveCount(0)
+  await expect(bind).toBeDisabled()
+  expect(writes).toHaveLength(0)
 })

@@ -9,14 +9,17 @@ actual host/user/endpoint and initial source/spec must still be selected explici
 ## Review cycles and Stop
 
 Bind a saved spec to the backend's configured `SPEC_SSH_TARGET` / `SPEC_SSH_WORKSPACE`.
-The Performance selector defaults to **Current editor focus** and also lists saved
-workspace files. Choose another saved file without navigating away from the editor,
-or keep the focused spec. **Bind selected saved spec** captures its saved revision
-and keeps both reviews Off; only then do the switches enable that bound session.
+The Performance selector starts at **Select a saved spec…** and requires an explicit
+saved workspace file choice. It never falls back to the focused editor tab. Choose
+a saved file without navigating away from the editor. **Bind selected saved spec**
+captures its saved revision and keeps both reviews Off; only then do the switches
+enable that bound session.
 Unsaved editor changes block binding that file. Failed/stale file lookups never
 fall back silently to another selection. Refresh the saved selection after a
 revision conflict. Changing tabs or the dropdown does not retarget an existing
-session; Stop and reconcile it before explicitly rebinding while Off.
+session; Stop and reconcile it before explicitly rebinding while Off. Reopening the
+panel resets the dropdown, not the bound session. Existing review switches and Stop
+remain available without selecting a new spec.
 
 Only committed source is copied into server-generated isolated checkouts; unrelated
 source edits, source remotes/hooks and credentials are not copied. Unsaved editor
