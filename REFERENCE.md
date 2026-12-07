@@ -572,7 +572,7 @@ chmod 600 .env
 
 Fill in your Azure endpoint, API key and deployment in `.env`, then start `./run.sh` (or `./run.sh --local` for the editor without remote builds). Restart an already-running server and reload the browser after changing environment settings. The Settings page does not require a restart. Startup reports whether chat and ghost text are enabled.
 
-The Rust server reads the nearest `.env` in its working directory or an ancestor, so this works with `run.sh` and with `cargo run` from `backend/`. To use a file elsewhere, set `SPEC_AI_ENV_FILE=/absolute/path/to/ai.env`. Only AI settings are consumed from this file; exported environment variables take precedence. You can also configure everything through exports:
+The Rust server uses `SPEC_AI_ENV_FILE` when set, otherwise the session agent's `KIBI_ENV_FILE`, otherwise the nearest `.env` in its working directory or an ancestor. This lets chat reuse the session agent's Azure environment without copying credentials, provided the server inherits `KIBI_ENV_FILE`. To explicitly use a different file, set `SPEC_AI_ENV_FILE=/absolute/path/to/ai.env`. Only AI settings are consumed from this file; exported environment variables take precedence, even when empty. An unreadable or malformed selected file reports an error rather than falling back to another file. You can also configure everything through exports:
 
 ```sh
 export AZURE_OPENAI_ENDPOINT="https://YOUR-RESOURCE.openai.azure.com/openai/v1"

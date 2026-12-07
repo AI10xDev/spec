@@ -103,6 +103,75 @@ async fn empty_file_disables_both_features() {
 }
 
 #[tokio::test]
+async fn session_agent_file_enables_chat_and_exports_override_it() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("agent.env");
+    std::fs::write(&file, SETTINGS).unwrap();
+    // The inherited agent file takes precedence over local dotenv discovery.
+    std::fs::write(root.path().join(".env"), "malformed='\n").unwrap();
+    let mut command = server(root.path());
+    command.env("KIBI_ENV_FILE", &file);
+    assert_config(command, true, false).await;
+
+    std::fs::write(
+        &file,
+        SETTINGS.replace("https://azure.test/openai/v1", "invalid"),
+    )
+    .unwrap();
+    let mut command = server(root.path());
+    command
+        .env("KIBI_ENV_FILE", &file)
+        .env("AZURE_OPENAI_ENDPOINT", "https://override.test/openai/v1");
+    assert_config(command, true, false).await;
+}
+
+#[tokio::test]
+async fn explicit_spec_file_overrides_session_agent_file() {
+    let root = tempfile::tempdir().unwrap();
+    let agent = root.path().join("agent.env");
+    std::fs::write(&agent, SETTINGS).unwrap();
+    let mut command = server(root.path());
+    command
+        .env("KIBI_ENV_FILE", &agent)
+        .env("SPEC_AI_ENV_FILE", "/dev/null");
+    assert_config(command, false, false).await;
+}
+
+#[tokio::test]
+async fn invalid_session_agent_file_fails_without_fallback_or_secret_leaks() {
+    for (settings, expected) in [
+        (None, "Could not read KIBI_ENV_FILE"),
+        (
+            Some("AZURE_OPENAI_API_KEY='mock-secret\n"),
+            "Invalid AI settings file",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), SETTINGS).unwrap();
+        let file = root.path().join("agent.env");
+        if let Some(settings) = settings {
+            std::fs::write(&file, settings).unwrap();
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            server(root.path()).env("KIBI_ENV_FILE", &file).output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("mock-secret"));
+        assert!(
+            !String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("mock-secret")
+        );
+    }
+}
+
+#[tokio::test]
 async fn repository_dotenv_enables_voice_independently_of_text() {
     for text_enabled in [false, true] {
         let root = tempfile::tempdir().unwrap();
