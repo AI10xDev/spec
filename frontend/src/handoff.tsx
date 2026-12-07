@@ -10,6 +10,11 @@ export type Handoff = {
 export function pendingHandoff(handoff?: Handoff | null) {
   return !!handoff && ["assessing", "eligible", "dispatching"].includes(handoff.status)
 }
+export function needsHandoffRead(handoff?: Handoff | null) {
+  // Unknown launch outcome prohibits another launch, not reads of the reserved
+  // child. It can be observed between durable claim and child publication.
+  return pendingHandoff(handoff) || !!handoff?.child_id
+}
 const reasons: Record<string, string> = {
   awaiting_validated_builder: "Waiting for a durable Builder assessment.",
   bounded_local_change: "The Builder assessed a bounded, reversible local change.",
@@ -22,6 +27,7 @@ const reasons: Record<string, string> = {
   assessment_binding_mismatch: "Assessment does not match this Builder and snapshot.",
   launch_interrupted_no_automatic_retry: "Launch outcome is unknown. Recover the linked run; automatic retry is disabled.",
   durable_launch_claim: "Implementation launch reserved durably. Check the linked Integrator for actual results.",
+  implementation_run: "This is the linked Integrator. Its run status, progress and logs are shown in this output panel; authorization alone does not confirm completion.",
   paused_by_user: "Automatic handoff was paused. Manual review remains available.",
   saved_spec_changed: "Saved spec changed. This automatic authorization cannot resume.",
   replacement_queued: "A replacement was queued. The old automatic authorization cannot resume.",
@@ -41,9 +47,12 @@ export function LaunchMode({ mode, disabled, onChange }: { mode: HandoffMode; di
 }
 export function HandoffStatus({ handoff, disabled, readOnly, onPause, onChild }: { handoff?: Handoff | null; disabled: boolean; readOnly: boolean; onPause: () => void; onChild: () => void }) {
   if (!handoff) return null
+  // Older backends copy the Builder's claim reason into the child's view.
+  const reason = handoff.status === "implementation" && handoff.reason === "durable_launch_claim"
+    ? "implementation_run" : handoff.reason
   return <section className="handoff-status" aria-label="Implementation handoff status">
     <strong>{handoff.mode === "adaptive" ? "Auto when safe" : "Review plan first"}: {handoff.status.replaceAll("_", " ")}</strong>
-    <p>{reasons[handoff.reason] ?? handoff.reason.replaceAll("_", " ")}</p>
+    <p>{reasons[reason] ?? reason.replaceAll("_", " ")}</p>
     {handoff.authorization && <p>Authorization: {handoff.authorization}. This is not a tool permission grant or proof of implementation success.</p>}
     {!readOnly && !handoff.child_id && pendingHandoff(handoff) && <button disabled={disabled} onClick={onPause}>Pause automatic handoff</button>}
     {handoff.child_id && <p>Linked Integrator: <code>{handoff.child_id}</code></p>}

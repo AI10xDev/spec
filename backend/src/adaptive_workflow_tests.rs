@@ -180,6 +180,9 @@ async fn adaptive_real_backend_dispatch_is_fresh_exactly_once_and_restart_safe()
     assert_eq!(output["stage"], "integrator");
     assert_eq!(output["status"], "completed");
     assert_eq!(output["handoff"]["authorization"], "adaptive");
+    assert_eq!(output["handoff"]["status"], "implementation");
+    assert_eq!(output["handoff"]["reason"], "implementation_run");
+    assert!(output["handoff"]["child_id"].is_null());
     let dir = root.path().join(format!(".spec-runs/run-{child}"));
     assert_eq!(
         fs::read_to_string(dir.join("received-session")).unwrap(),

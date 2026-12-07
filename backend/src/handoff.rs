@@ -213,6 +213,7 @@ pub(super) fn view(app: &App, id: &str) -> Result<Option<Ticket>> {
         && parent_ticket.child_id.as_deref() == Some(id)
     {
         parent_ticket.status = "implementation".into();
+        parent_ticket.reason = "implementation_run".into();
         parent_ticket.child_id = None;
         return Ok(Some(parent_ticket));
     }

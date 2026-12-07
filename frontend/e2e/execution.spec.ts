@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test"
 import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -106,6 +106,24 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
   const ssh = path.join(directory, "ssh-fixture")
   await writeFile(ssh, `#!/bin/bash
 export HOME=${quote(directory)}
+# Opt-in transport fault for the idle/reconnect test only. The actual detached
+# supervisor still runs; kill only its SSH attachment and report OpenSSH's 255.
+if [[ -f "$HOME/probe-transport" && \${!#} == *'# SSH attachment:'* ]]; then
+  /bin/bash -c "\${!#}" <&0 &
+  attachment=$!
+  while kill -0 "$attachment" 2>/dev/null; do
+    if [[ -f "$HOME/probe-disconnect" ]]; then
+      kill -TERM "$attachment" 2>/dev/null || true
+      wait "$attachment" || true
+      printf 'client_loop: send disconnect: Broken pipe\\n' >&2
+      : > "$HOME/probe-disconnected"
+      exit 255
+    fi
+    sleep 0.05
+  done
+  wait "$attachment"
+  exit $?
+fi
 exec /bin/bash -c "\${!#}"
 `)
   await chmod(ssh, 0o700)
@@ -170,6 +188,69 @@ test.afterAll(async () => {
     }
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("main workspace recovers progress and logs after offline idle and an SSH broken pipe", async ({ page }) => {
+  await writeFile(path.join(directory, "probe-transport"), "")
+  await writeFile(path.join(directory, "progress-phase"), "0")
+  const launchesBefore = await readFile(path.join(directory, "launches"), "utf8").catch(() => "")
+  const errors: string[] = []
+  page.on("pageerror", error => errors.push(error.message))
+  const writes: string[] = []
+  page.on("request", request => {
+    if (request.url().includes("/api/") && request.method() !== "GET") writes.push(new URL(request.url()).pathname)
+  })
+  try {
+    await page.goto(url)
+    await page.getByRole("textbox", { name: "New filename" }).fill("idle-ssh.md")
+    await page.getByRole("button", { name: "Create file" }).click()
+    const editor = page.getByRole("textbox", { name: "Edit idle-ssh.md", exact: true })
+    const content = "PROGRESS\nKeep running while the browser and SSH attachment disconnect."
+    await editor.fill(content)
+    await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+    page.once("dialog", dialog => dialog.accept())
+    await page.getByRole("button", { name: "Save & run" }).click()
+    await expect(page.getByLabel("Run output")).toContainText("fixture stdout")
+    const before = writes.length
+    await page.getByRole("textbox", { name: "Feedback to build session" }).fill("Unsent feedback survives reconnect")
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true })
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    await page.context().setOffline(true)
+    await writeFile(path.join(directory, "probe-disconnect"), "")
+    await expect.poll(() => readFile(path.join(directory, "probe-disconnected"), "utf8").then(() => true).catch(() => false)).toBe(true)
+    // The supervisor must continue writing while neither browser nor original
+    // SSH attachment can deliver output.
+    await writeFile(path.join(directory, "progress-phase"), "1")
+    const runs = path.join(directory, "remote-project", ".spec-runs")
+    await expect.poll(async () => {
+      const logs = await Promise.all((await readdir(runs)).filter(name => name.startsWith("run-")).map(name =>
+        readFile(path.join(runs, name, "idle-ssh.md.out"), "utf8").catch(() => "")))
+      return logs.some(log => log.includes("Verify"))
+    }).toBe(true)
+    await page.context().setOffline(false)
+    await page.evaluate(() => {
+      delete (document as unknown as { hidden?: boolean }).hidden
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    const progress = page.getByRole("region", { name: "Build progress for idle-ssh.md", exact: true }).getByRole("progressbar")
+    await expect(progress).toHaveAttribute("aria-valuenow", "33")
+    await expect(page.getByLabel("Run output")).toContainText("Verify")
+    await expect(page.getByRole("textbox", { name: "Feedback to build session" })).toHaveValue("Unsent feedback survives reconnect")
+    await expect(editor).toHaveValue(content)
+    await writeFile(path.join(directory, "progress-phase"), "3")
+    await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).toHaveText("Builder / completed", { timeout: 10_000 })
+    expect(writes.slice(before)).toEqual([])
+    const launches = await readFile(path.join(directory, "launches"), "utf8")
+    expect(launches).toBe(launchesBefore + "launch\n")
+    expect(errors).toEqual([])
+  } finally {
+    await page.context().setOffline(false)
+    await writeFile(path.join(directory, "progress-phase"), "3")
+    for (const name of ["probe-transport", "probe-disconnect", "probe-disconnected"]) await rm(path.join(directory, name), { force: true })
   }
 })
 
@@ -431,6 +512,8 @@ test("adaptive browser run reaches a fresh Integrator through the real server wo
   await page.getByRole("button", { name: "Save & run" }).click()
   const parent = await (await started).json() as { id: string }
   await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toContainText(snapshot, { timeout: 15000 })
+  await expect(page.getByLabel("Implementation handoff status")).toContainText("This is the linked Integrator")
+  await expect(page.getByLabel("Implementation handoff status")).not.toContainText("reserved durably")
   const ticket = JSON.parse(await readFile(path.join(workspace, ".spec-output", `handoff-${parent.id}`), "utf8"))
   expect(ticket.authorization).toBe("adaptive")
   const childDir = path.join(directory, "remote-project", ".spec-runs", `run-${ticket.child_id}`)

@@ -10,7 +10,7 @@ import { FeatureReview } from "./feature-review"
 import { DeepResearch } from "./deep-research"
 import { BuildProgress } from "./progress"
 import { RunReport } from "./run-report"
-import { LaunchMode, HandoffStatus, ApprovalControls, pendingHandoff } from "./handoff"
+import { LaunchMode, HandoffStatus, ApprovalControls, needsHandoffRead } from "./handoff"
 import type { HandoffMode, Handoff } from "./handoff"
 import { Settings } from "./settings"
 import { PerformanceButton, PerformancePlaceholder } from "./performance-placeholder"
@@ -19,6 +19,7 @@ import { RecoveryNotice } from "./recovery-notice"
 import { OutputWindow } from "./output-window"
 import { OutputDownload } from "./output-download"
 import { readWithDeadline } from "./read-deadline"
+import { observeReadResume } from "./resume-reads"
 import "./style.css"
 import "./tab-order.css"
 
@@ -132,7 +133,7 @@ function App() {
   const canContinue = !!output && !historical && execution && !busy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.continuable === true
   const canQueueFeedback = !!output && !historical && execution && !actionBusy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && !stoppedIds.current.has(output.id) && output.continuable === true && (output.status === "running" || (output.status === "completed" && !output.recoverable))
   const message = output ? feedback[output.id] ?? "" : ""
-  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started")
+  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || needsHandoffRead(item.handoff))
   const pendingRuns = blockingRuns.map((item) => item.id).join(",")
   const queuedForFile = queuedEditorForFile || Object.values(queuedFeedback).some((item) => item.name === active)
   const canQueueBuild = !!queuedBuilds && !queueError && !!fileOutput?.recoverable && fileOutput.continuable && !stoppedIds.current.has(fileOutput.id)
@@ -254,33 +255,14 @@ function App() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [connected, computeruseAvailable, token, readRefresh])
 
-  const refreshCapabilities = useEffectEvent(() => {
+  function refreshReads() {
+    setReadRefresh(value => value + 1)
     void refreshConfig().catch(() => { /* Retain capabilities on transient focus refresh failures. */ })
-  })
+  }
+  const refreshOnResume = useEffectEvent(refreshReads)
   useEffect(() => {
     if (!connected) return
-    let timer: ReturnType<typeof setTimeout>
-    const resume = () => {
-      if (document.hidden) return
-      // Coalesce focus/visibility/pageshow on the same wake. Restart only reads;
-      // old requests are aborted and cannot overwrite the refreshed snapshots.
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        setReadRefresh(value => value + 1)
-        refreshCapabilities()
-      }, 100)
-    }
-    window.addEventListener("focus", resume)
-    window.addEventListener("online", resume)
-    window.addEventListener("pageshow", resume)
-    document.addEventListener("visibilitychange", resume)
-    return () => {
-      clearTimeout(timer)
-      window.removeEventListener("focus", resume)
-      window.removeEventListener("online", resume)
-      window.removeEventListener("pageshow", resume)
-      document.removeEventListener("visibilitychange", resume)
-    }
+    return observeReadResume(window, refreshOnResume)
   }, [connected])
 
   useEffect(() => {
@@ -351,6 +333,7 @@ function App() {
     const controller = new AbortController()
     const timers: ReturnType<typeof setTimeout>[] = []
     async function poll(output: Output) {
+      let linkedChild: string | undefined
       try {
         const next = await api<Output>(`/runs/${output.id}`, undefined, "GET", controller.signal)
         if (cancelled) return
@@ -369,23 +352,26 @@ function App() {
             : next
           return { ...items, [next.name]: output }
         })
-        if (next.handoff?.child_id && next.handoff.status === "started") {
-          const child = await api<Output>(`/runs/${next.handoff.child_id}`, undefined, "GET", controller.signal)
-          if (cancelled || child.name !== next.name) return
+        if (next.handoff?.child_id) {
+          linkedChild = next.handoff.child_id
+          const child = await api<Output>(`/runs/${encodeURIComponent(linkedChild)}`, undefined, "GET", controller.signal)
+          if (cancelled) return
+          if (child.id !== linkedChild || child.name !== next.name) throw new Error("Linked run identity did not match")
+          setError(error => error.startsWith(`Could not read linked Integrator ${linkedChild}:`) ? "" : error)
           setOutputs((items) => items[next.name]?.id === next.id ? { ...items, [next.name]: child } : items)
-        } else if (next.recoverable || pendingHandoff(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
+        } else if (next.recoverable || needsHandoffRead(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
       } catch (error) {
         if (cancelled) return
         setOutputs((items) => items[output.name]?.id === output.id
           ? { ...items, [output.name]: { ...items[output.name], transportUnavailable: true } }
           : items)
-        fail(error)
+        fail(linkedChild ? `Could not read linked Integrator ${linkedChild}: ${error instanceof Error ? error.message : String(error)}. Showing cached Builder output; status reads will retry without relaunching implementation.` : error)
         timers.push(setTimeout(() => void poll(output), 2500))
       }
     }
     // A background tab must not leave repository saving blocked by stale status.
     for (const item of Object.values(outputs)) {
-      if ((item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started") && loadingOutput?.id !== item.id) void poll(item)
+      if ((item.recoverable || needsHandoffRead(item.handoff)) && loadingOutput?.id !== item.id) void poll(item)
     }
     return () => { cancelled = true; controller.abort(); timers.forEach(clearTimeout) }
   }, [pendingRuns, loadingOutput, token, readRefresh])
@@ -779,8 +765,9 @@ function App() {
   async function loadHandoffChild(target: Output) {
     if (!target.handoff?.child_id) return
     try {
-      const child = await api<Output>(`/runs/${target.handoff.child_id}`)
+      const child = await api<Output>(`/runs/${encodeURIComponent(target.handoff.child_id)}`)
       if (child.name !== target.name || child.id !== target.handoff.child_id) throw new Error("Linked run identity did not match")
+      setError(error => error.startsWith(`Could not read linked Integrator ${child.id}:`) ? "" : error)
       setOutputs((items) => items[target.name]?.id === target.id ? { ...items, [target.name]: child } : items)
     } catch (error) { fail(`Linked launch is unavailable; do not retry automatically. ${error instanceof Error ? error.message : String(error)}`) }
   }
@@ -981,7 +968,7 @@ function App() {
               }}>Save repo changes</button>}
             </div>}
           </section>
-          <OutputWindow>{(windowControl, detached) => <section className="output-pane" aria-label="Output and logs pane">
+          <OutputWindow onResume={refreshReads}>{(windowControl, detached) => <section className="output-pane" aria-label="Output and logs pane">
             <div className="pane-heading"><div><span className="eyebrow">02 / OUTPUT</span><h2>Output & logs</h2></div><div className="output-window-actions"><span className="badge">{output?.stage === "builder" ? "Builder / " : output?.stage === "integrator" ? "Integrator / " : ""}{output?.transportUnavailable ? `${output.status} (connection unavailable)` : output?.status ?? "Idle"}</span>{windowControl}</div></div>
             {detached && <>
               <p className="hint">Keep the workspace open for live output and queued follow-ups. This window follows the selected file. Close this window to restore the panel.</p>
