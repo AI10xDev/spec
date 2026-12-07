@@ -66,6 +66,9 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
       process.exit(0)
     }, 50)
     setTimeout(() => process.exit(2), 15_000)
+  } else if (content.startsWith("DEADLINE\\n") && stage === "integrator") {
+    process.stdout.write('[runner ses_deadlinefixture] "Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded"\\n')
+    process.exitCode = 1
   } else if (content.startsWith("PROGRESS\\n") && ${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}) {
     const child = require("node:child_process").spawn("bun", [${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}, ${JSON.stringify(path.join(directory, "progress-phase"))}], { stdio: ["ignore", "pipe", "inherit"] })
     let previous = ""
@@ -495,6 +498,37 @@ test("validated builder approval starts a fresh integrator and continuation reta
   expect(await readFile(path.join(workspace, "approval.md"), "utf8")).toBe(snapshot)
   expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(`${launches}launch\nlaunch\n`)
   expect(errors).toEqual([])
+})
+
+test("runner deadline abort remains a failed Integrator after reload, not an SSH reconnect or launch", async ({ page }) => {
+  const launchesBefore = await readFile(path.join(directory, "launches"), "utf8").catch(() => "")
+  await page.goto(url)
+  await page.getByRole("textbox", { name: "New filename" }).fill("deadline.md")
+  await page.getByRole("button", { name: "Create file" }).click()
+  await page.getByRole("textbox", { name: "Edit deadline.md", exact: true }).fill("DEADLINE\nExercise runner deadline diagnostics without a provider call.")
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+  page.once("dialog", dialog => dialog.accept())
+  await page.getByRole("button", { name: "Save & run" }).click()
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeEnabled()
+  page.once("dialog", dialog => dialog.accept())
+  await approve.click()
+  const pane = page.getByRole("region", { name: "Output and logs pane" })
+  await expect(pane.locator(".badge")).toHaveText("Integrator / failed (exit status: 1)")
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("runTimeoutMs")
+  await expect(page.getByLabel("Run output")).toContainText("Run deadline exceeded")
+  await expect(page.getByRole("button", { name: "Use recommended & continue", exact: true })).toBeDisabled()
+  const writes: string[] = []
+  page.on("request", request => {
+    if (request.url().includes("/api/") && request.method() !== "GET") writes.push(new URL(request.url()).pathname)
+  })
+  await page.reload()
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("Integrator runner reports an execution-deadline abort")
+  await page.getByRole("button", { name: "Load nohup output", exact: true }).click()
+  await expect(pane.locator(".badge")).toHaveText("Integrator / failed (exit status: 1)")
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("not a token-limit error")
+  expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(launchesBefore + "launch\nlaunch\n")
+  expect(writes).toEqual([])
 })
 
 test("adaptive browser run reaches a fresh Integrator through the real server worker without approve requests", async ({ page }) => {

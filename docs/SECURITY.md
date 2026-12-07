@@ -127,7 +127,7 @@ the token cap. `reviewTimeoutMs` bounds optional advice, never an execution veto
 Reported usage limits are not hard billing caps: in-flight work, hidden retries
 or unreported usage can exceed them. Use provider quotas for hard spending limits.
 
-Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode varies (`build`, `repository-save`, or `optimize`) and elapsed seconds increase. This is process liveness, not evidence of model progress. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts remain unchanged. Exit code `124` can still indicate a child timeout or a watchdog timeout from an older supervisor.
+Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode varies (`build`, `repository-save`, or `optimize`) and elapsed seconds increase. This is process liveness, not evidence of model progress. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts remain unchanged. Exit code `124` can still indicate a child timeout or a watchdog timeout from an older supervisor.
 
 The backend embeds the supervisor script: rebuild and restart the actual SSH-launching backend to deploy this behavior. Updating only the execution VM does not update another machine's backend, and already-running supervisors retain their original behavior.
 

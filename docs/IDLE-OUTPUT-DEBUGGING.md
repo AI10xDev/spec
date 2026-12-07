@@ -132,6 +132,56 @@ Changed Rust files pass `rustfmt --check`; repository-wide `cargo fmt --check`
 still reports pre-existing formatting differences in unrelated files. The live
 backend was not restarted; the rebuilt UI is compatible with its old reason.
 
+## Runner deadline evidence
+
+The next report supplied this runner summary (session identifier omitted):
+
+```text
+Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded
+```
+
+Read-only inspection of the installed runner found its overall execution timer:
+`setTimeout(() => fail(new Error("Run deadline exceeded")), policy.runTimeoutMs)`.
+At inspection time, both the repository policy snapshot and the execution user's
+trusted `~/projects/Agent.md` contained `runTimeoutMs: 3600000` (one hour) and
+`maxTokens: null`. This explains the reported failure class; it does not establish
+what policy a particular earlier invocation loaded. The supplied message does
+not report an SSH disconnect, and `reportedTokens=174922` does not mean a token
+limit was hit. Unresolved usage is incomplete and can undercount provider usage.
+
+Two feedback improvements follow from this evidence:
+
+- Supervisor keepalives now say **“no supervisor deadline; runner/tool limits
+  still apply”** instead of the misleading “no execution timeout.” Process
+  liveness still is not model progress. The embedded script change requires a
+  rebuilt/restarted SSH-launching backend for future supervisors; existing
+  supervisors keep their original wording.
+- The output panel explains recognized Builder/Integrator deadline-abort
+  summaries, preserves concurrent SSH diagnostics, and distinguishes runner
+  failure from still-unconfirmed remote harness completion. It does not alter
+  run state from log text or infer a particular configured timeout. It ignores
+  incomplete summaries, prose/code examples, the wrong stage, and advisory-actor
+  output; confirmed success is not overturned by a log hint.
+
+No runtime policy was changed, no retained session claim was removed, and the
+aborted run was not relaunched. The next action is to inspect partial work and
+the final remote status; a host-owner decision is required to change the trusted
+deadline before an explicitly authorized new attempt. Recovery reads alone are
+safe to retry. See [runner deadline guidance](SUPERVISED_BUILDS.md#diagnosing-a-runner-deadline-abort).
+
+A local SSH-stand-in test emits the supplied failure shape and exits 1 without a
+validated Integrator result. It verifies failed status, the deadline diagnostic,
+disabled continuation, and reload/log-read recovery without another launch. It
+does not invoke a provider, wait an actual hour, or change production limits.
+Unit tests cover deadline recognition and its false-positive/status guards;
+existing accelerated supervisor tests verify liveness beyond two hours while
+checking the corrected wording.
+
+Deadline-diagnostic validation passed: 119 browser tests, 313 frontend unit tests
+run per file, frontend typecheck/build, shell syntax validation, debug backend
+build, and the two accelerated long-running supervisor tests. The live backend
+and trusted host policy were not restarted or modified.
+
 For a live incident, use **Load nohup output** on the same spec rather than
 **Save & run**. If it succeeds while the display was frozen, the remote log is
 available and the browser/attachment path needs investigation. If it reports SSH

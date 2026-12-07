@@ -286,8 +286,18 @@ this Rust web-server binary. Archived scripts are provenance, not deployed confi
 Builds (including continuations), repository saves, and optimization have **no overall supervisor runtime limit or UI attachment deadline**. The agent-output cap and retention policy below apply to ordinary builds and repository saves; optimization has separate reporting and retention rules described under [optimization](#optimization).
 
 The staged runner inside that supervisor still enforces the host policy's
-`runTimeoutMs` and any numeric executing-actor `maxTokens` budget; an outer
-keep-alive saying "no execution timeout" does not disable those inner limits.
+`runTimeoutMs` and any numeric executing-actor `maxTokens` budget; an older
+outer-supervisor keep-alive saying "no execution timeout" does not disable those inner limits.
+Current keep-alives explicitly distinguish the outer supervisor from runner/tool deadlines.
+
+If a runner summary says `outcome=aborted ... error=Run deadline exceeded`, the
+runner reports that its execution deadline expired; this is not an SSH-health
+diagnosis. The output panel explains this separately from SSH exit-255 recovery.
+Reconnecting cannot restart an aborted runner. Inspect partial work and retained
+session claims, and have the execution-host owner review the trusted policy's
+`runTimeoutMs` before any explicitly authorized new attempt. `usage=unresolved`
+means the reported token count is incomplete, not a token-cap error or a final
+billing total. See [runner deadline diagnostics](docs/SUPERVISED_BUILDS.md#diagnosing-a-runner-deadline-abort).
 
 The build adapter supplies supplemental OpenCode instructions without rewriting the saved snapshot. A single leading `# ` after optional indentation marks only that line completed; removing it reopens the requirement. `##` headings, inline hashes, and hashes in code blocks are not completion markers. The `/` editor shortcut preserves indentation and native undo; inside fenced code it types a normal slash. Use Alt+/ for literal slashes elsewhere. The remote adapter needs Bun or Node to merge these instructions into OpenCode configuration; the remote launcher must honor that configuration.
 
@@ -295,7 +305,7 @@ Snapshot text is sent as data over SSH stdin, never interpolated into shell code
 
 **Closing SSH, stdin EOF, closing the browser, and normal server shutdown do not cancel an uploaded build.** The supervisor ignores SIGHUP (no-hangup behavior), runs in its own session, and writes output to a private file rather than the SSH socket. Instead of a shared `nohup.out`, each run uses `<spec filename>.out`, for example `idea.md.out` or `idea.out` for an extensionless spec named `idea`. The full filename and separate run directories keep logs distinct across specs and repeat builds. SSH only tails that log. **Stop run** sends an explicit cancellation control byte after the snapshot; the supervisor kills the build's process group, including ordinary descendants. Normal process exit still ends the run. Stop cannot be guaranteed through a broken connection; an unconfirmed cancellation is reported as detached rather than cancelled.
 
-Every 60 seconds while the child process remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase over time. This reports process liveness, **not model progress**. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged.
+Every 60 seconds while the child process remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase over time. This reports process liveness, **not model progress**. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged.
 
 **Deployment:** the Rust backend embeds the supervisor and sends it over SSH. Rebuild and restart the actual backend launching your SSH runs, not just a backend or checkout on the execution VM. Already-running supervisors retain their original behavior, including any older watchdog deadline.
 

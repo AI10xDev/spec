@@ -1264,7 +1264,9 @@ spec() {
                         let elapsed = line
                             .strip_prefix("[remote] keep-alive: build still running (")
                             .unwrap()
-                            .strip_suffix("s elapsed); no execution timeout.")
+                            .strip_suffix(
+                                "s elapsed); no supervisor deadline; runner/tool limits still apply.",
+                            )
                             .unwrap()
                             .parse::<u64>()
                             .unwrap();
@@ -1613,7 +1615,10 @@ async fn builds_and_optimizers_complete_without_timeout_and_keep_alive_beyond_bu
             .collect();
         let messages = String::from_utf8(messages).unwrap();
         assert!(
-            messages.matches("no execution timeout.").count() >= 2,
+            messages
+                .matches("no supervisor deadline; runner/tool limits still apply.")
+                .count()
+                >= 2,
             "{mode}"
         );
         assert!(

@@ -228,6 +228,28 @@ actors' usage is reported, and continuation gets a fresh budget. In-flight work,
 hidden retries and unreported usage can exceed reported thresholds; enforce hard
 billing caps at the provider.
 
+### Diagnosing a runner deadline abort
+
+A final runner summary such as
+`Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded`
+reports an **execution deadline**, not an SSH broken pipe or a token-budget error.
+The runner's timer is controlled by the policy loaded at invocation start. A
+`runTimeoutMs` of `3600000` is one hour; it is independent of browser focus and
+SSH attachment keepalives. `usage=unresolved` means reported token usage is
+incomplete, not a final provider/billing total.
+
+Use **Load nohup output** to confirm the existing run's final status. Reconnecting
+does not resume an aborted runner. Inspect partial edits and any retained session
+claims before an explicitly authorized new attempt. If the deadline is too short
+for the task, the execution-host owner must review the trusted runtime policy;
+editing this repository's policy snapshot or reloading the editor does not change
+an active runner. Do not delete retained claims or retry failed work automatically.
+
+The UI can explain a recognized runner deadline summary in the available log but
+does not derive authoritative run status, approval, or continuation eligibility
+from that text. Quoted examples and advisory-actor messages are not execution
+deadline evidence. Ordinary log truncation may omit the summary entirely.
+
 Use restricted OS identities, containers and IAM for hard boundaries. Tools and
 trusted plugins retain the execution user's authority and can access credentials,
 the network and paid services. Failed runs can leave edits and retained session

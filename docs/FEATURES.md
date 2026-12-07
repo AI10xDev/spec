@@ -171,7 +171,7 @@ these limits, and reported-token budgets are not hard provider billing caps.
 - Latest 256 KiB of output per retained run. Recovery reads a bounded latest-256-KiB tail for all modes. Truncation is explicitly indicated.
 - At most 32 runs retained in memory; finished entries can be evicted but durable records remain on disk without automatic pruning.
 - Polling approximately every 650 ms for recoverable file runs, including background tabs; slower retry on fetch errors or unavailable/unknown recovered sessions.
-- Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase. This indicates process liveness, not model progress.
+- Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase. This indicates process liveness, not model progress.
 - Normal process exit and explicit cancellation still end runs. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged. Network loss may prevent Stop confirmation. Exit code `124` can still indicate a child timeout or an older supervisor's watchdog timeout.
 - Ctrl+C/SIGTERM detaches on normal server shutdown; uploaded builds continue remotely.
 - Closing a browser page does not stop execution.
