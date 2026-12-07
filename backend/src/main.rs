@@ -38,6 +38,7 @@ mod computeruse;
 mod feature_review;
 mod handoff;
 mod memory;
+mod opencode_settings;
 mod queued_builds;
 mod realtime;
 mod recovery;
@@ -1550,7 +1551,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let computeruse = Arc::new(computeruse::Bridge::new(computeruse::Config::from_env(
         remote.as_ref(),
     )?));
-    let completion = Completion::from_env();
+    let completion = opencode_settings::from_env().await;
     let ui = std::env::var("SPEC_UI_DIR").unwrap_or_else(|_| "../frontend/dist".into());
     let settings = Arc::new(settings::Store::from_env(
         &root,
@@ -1610,7 +1611,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         println!("AI chat and ghost text: enabled");
     } else {
         println!(
-            "AI chat and ghost text: disabled. Configure a provider in Settings, or set AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY in .env or the server environment and restart; see .env.example."
+            "AI chat and ghost text: disabled. Configure a provider in Settings, bind a local OpenCode session with SPEC_OPENCODE_SESSION_ID, or set AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY in .env or the server environment and restart; see .env.example."
         );
     }
     if app.azure_realtime.is_some() {

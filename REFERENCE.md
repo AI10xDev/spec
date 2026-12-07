@@ -554,7 +554,7 @@ Crashes or forced termination can leave private files requiring manual cleanup.
 The staged adapter rejects a selected profile rather than using it for model work.
 
 **Reset to environment** removes the active saved profile. Chat/completions then
-use the local Azure environment configuration described below; staged builds use
+use the bound local OpenCode session or Azure environment configuration described below; staged builds use
 required remote Astra and other workflows return to their separate remote defaults.
 Reset does not install or configure remote Astra, or unify those
 independent host configurations or revoke provider credentials. A valid saved
@@ -581,7 +581,19 @@ export DEPLOYMENT_NAME="YOUR-DEPLOYMENT"
 ./run.sh
 ```
 
-If the installed `spec build` command already works, it may be using OpenCode's Azure configuration in `~/.config/opencode/opencode.jsonc`. Map `providers.azure.settings.resourceName` to `https://RESOURCE.openai.azure.com/openai/v1`, its `apiKey` to `AZURE_OPENAI_API_KEY`, and the selected Azure model's `modelID` (or model name when no override exists) to `DEPLOYMENT_NAME`. A value such as `{env:AZURE_OPENAI_API_KEY}` is a reference: use the actual credential from the OpenCode server environment, not that placeholder. The Rust server needs its own exports or private `.env`; credentials available to OpenCode are not automatically inherited by it.
+To reuse a **local OpenCode session's provider and model**, export its exact session ID when launching the server:
+
+```sh
+SPEC_OPENCODE_SESSION_ID=ses_YOUR_SESSION_ID ./run.sh --local
+```
+
+An inherited `OPENCODE_SESSION_ID` also works; `SPEC_OPENCODE_SESSION_ID` takes precedence. These selectors must be exports, not entries in the AI dotenv file. `SPEC_OPENCODE` optionally selects the installed executable (default `opencode`), for example `SPEC_OPENCODE=opencode-source`. Use the same local user, OpenCode installation, HOME/XDG directories, and provider environment as the source session. This is independent of SSH build agents. The resolver does not guess from the newest session or a configured default model; if the launcher does not export a session ID, supply it explicitly from OpenCode.
+
+At startup, Spec asks `opencode db path` for the database location, opens it read-only, and reads only the selected session's directory and model metadata. For older databases or sessions without a persisted model selection, it reads the last user message's model fields, not the conversation text. It runs `opencode debug config` in that session's directory to resolve project/global JSONC and environment/file references. Only use trusted local OpenCode projects: OpenCode's CLI may initialize or update its own database/project metadata and install configuration dependencies, independently of Spec's read-only SQL lookup. Spec neither resumes the source conversation nor gives chat tools.
+
+Supported session providers are API-key-authenticated **Azure, OpenAI, Anthropic, and OpenRouter**. The selected model's configured `id` alias becomes the API model/deployment. A resolved provider `options.apiKey` wins over its API auth entry in `$XDG_DATA_HOME/opencode/auth.json` (default `~/.local/share/opencode/auth.json`), then the provider's exported key (`AZURE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`). An exported `OPENCODE_AUTH_CONTENT` replaces the disk auth store. A single configured `provider.env` name replaces the default key variable; ambiguous multi-variable SDK authentication is not inferred. Azure also reuses `baseURL` or `resourceName` (including auth metadata or `AZURE_RESOURCE_NAME`) and `apiVersion`. OAuth, configured plugins, custom SDKs/providers, custom headers, and deployment/completions routing overrides are not translated: select a supported provider in workspace Settings instead. Credentials and raw CLI output are never returned to the browser or logged; configuration commands have 10-second and 1-MiB limits.
+
+Precedence is **saved workspace Settings > bound OpenCode session > Azure dotenv/exports**. An invalid explicit session fails startup with a sanitized error unless a valid saved profile overrides it; it never falls back to a different session or dotenv credentials. Settings displays the resolved provider/model under **Server environment**. The binding is a startup snapshot: restart Spec after changing the source session's model, credentials, or configuration. Unsaved OpenCode UI model selections cannot be read until OpenCode persists them. Realtime voice remains separately configured.
 
 Use your configured deployment name (default `gpt-5.5`). A legacy resource-root endpoint instead requires `AZURE_OPENAI_API_VERSION`. Endpoints must use HTTPS. The text API does not return provider credentials to the browser; supply your own keys and do not commit them. Missing endpoint and key disables completions, while partial/invalid configuration fails startup.
 
