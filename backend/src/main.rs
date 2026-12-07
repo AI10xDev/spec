@@ -43,6 +43,9 @@ mod queued_builds;
 mod realtime;
 mod recovery;
 mod remote;
+mod remote_chat;
+#[cfg(test)]
+mod remote_chat_tests;
 mod research;
 mod research_settings;
 mod settings;
@@ -65,6 +68,7 @@ struct App {
     root: PathBuf,
     token: String,
     remote: Option<Remote>,
+    remote_chat: Arc<remote_chat::State>,
     computeruse: Arc<computeruse::Bridge>,
     completion: Option<Completion>,
     research: Arc<research_settings::Store>,
@@ -1397,11 +1401,18 @@ fn router(app: App) -> Router {
             "/api/config",
             get(|State(app): State<App>| async move {
                 let completion = app.ai_completion().is_some();
+                let chat = if app.settings.completion().is_some() {
+                    true
+                } else if let Some(remote) = &app.remote {
+                    app.remote_chat.available(remote).await
+                } else {
+                    completion
+                };
                 Json(serde_json::json!({
                     "execution": app.remote.is_some(),
                     "computeruse": app.computeruse.config.is_some(),
                     "completion": completion,
-                    "chat": completion,
+                    "chat": chat,
                     "realtime": app.realtime.is_some(),
                     "azureRealtime": app.azure_realtime.is_some(),
                 }))
@@ -1578,6 +1589,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         root,
         token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         remote,
+        remote_chat: Arc::default(),
         computeruse,
         completion,
         research: Arc::new(research_settings::Store::open(
@@ -1607,11 +1619,20 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         app.token
     );
     println!("Workspace: {}", app.root.display());
-    if app.ai_completion().is_some() {
+    if app.remote.is_some() && app.settings.profile().is_none() {
+        println!(
+            "Session chat: remote build host (Azure Astra); configuration checked when opening the workspace. Local ghost text: {}.",
+            if app.ai_completion().is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+    } else if app.ai_completion().is_some() {
         println!("AI chat and ghost text: enabled");
     } else {
         println!(
-            "AI chat and ghost text: disabled. Configure a provider in Settings, bind a local OpenCode session with SPEC_OPENCODE_SESSION_ID, or set AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY in .env or the server environment and restart; see .env.example."
+            "AI chat and ghost text: disabled. No usable text provider was configured or discovered in local OpenCode. Choose a provider in Settings or configure the server environment and restart; see .env.example."
         );
     }
     if app.azure_realtime.is_some() {

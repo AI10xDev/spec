@@ -208,6 +208,17 @@ impl Remote {
         ))
     }
 
+    pub fn chat_command(&self, probe: bool) -> Command {
+        self.ssh(format!(
+            "timeout --kill-after=1s {}s bash --noprofile --norc -c {} -- {} {} {}",
+            if probe { 10 } else { 60 },
+            quote(include_str!("remote-chat.bash")),
+            quote(&self.directory),
+            quote(include_str!("remote-chat.py")),
+            if probe { "probe" } else { "answer" },
+        ))
+    }
+
     pub fn continuation_command(
         &self,
         bytes: usize,

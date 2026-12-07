@@ -16,31 +16,77 @@ const SESSION_ERROR: &str = "Could not read the selected OpenCode session model;
 const CONFIG_ERROR: &str = "Could not reuse the OpenCode provider configuration; check local API authentication and supported provider routing";
 
 pub async fn from_env() -> Result<Option<Completion>, &'static str> {
-    let Some(session) = std::env::var_os("SPEC_OPENCODE_SESSION_ID")
+    if let Some(session) = std::env::var_os("SPEC_OPENCODE_SESSION_ID")
         .or_else(|| std::env::var_os("OPENCODE_SESSION_ID"))
-    else {
-        return Completion::from_env();
-    };
-    let session = session
-        .to_str()
-        .filter(|s| {
-            s.starts_with("ses_")
-                && s.len() > 4
-                && s.len() <= 128
-                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
-        .ok_or(SESSION_ERROR)?;
-    let executable = std::env::var_os("SPEC_OPENCODE").unwrap_or_else(|| "opencode".into());
-    let path = command(&executable, &["db", "path"], None).await?;
-    let path = std::str::from_utf8(&path)
-        .map_err(|_| SESSION_ERROR)?
-        .trim();
-    if !Path::new(path).is_absolute() || path.contains(['\n', '\r', '\0']) {
-        return Err(SESSION_ERROR);
+    {
+        return resolve(Some(&session)).await;
     }
-    let (directory, provider, model) = session_model(Path::new(path), session)?;
-    let config = command(&executable, &["debug", "config"], Some(&directory)).await?;
+    let environment = Completion::from_env()?;
+    if environment.is_some()
+        || ["SPEC_AI_ENV_FILE", "KIBI_ENV_FILE"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+    {
+        return Ok(environment);
+    }
+    // Ambient discovery must not prevent opening Settings to choose another provider.
+    match resolve(None).await {
+        Ok(completion) => Ok(completion),
+        Err(error) => {
+            eprintln!(
+                "OpenCode chat auto-configuration unavailable: {error}. Choose a provider in Settings."
+            );
+            Ok(None)
+        }
+    }
+}
+
+async fn resolve(session: Option<&OsStr>) -> Result<Option<Completion>, &'static str> {
+    let executable = std::env::var_os("SPEC_OPENCODE").unwrap_or_else(|| "opencode".into());
+    let selected = if let Some(session) = session {
+        let session = session
+            .to_str()
+            .filter(|s| {
+                s.starts_with("ses_")
+                    && s.len() > 4
+                    && s.len() <= 128
+                    && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+            .ok_or(SESSION_ERROR)?;
+        let path = command(&executable, &["db", "path"], None)
+            .await?
+            .ok_or(CONFIG_ERROR)?;
+        let path = std::str::from_utf8(&path)
+            .map_err(|_| SESSION_ERROR)?
+            .trim();
+        if !Path::new(path).is_absolute() || path.contains(['\n', '\r', '\0']) {
+            return Err(SESSION_ERROR);
+        }
+        Some(session_model(Path::new(path), session)?)
+    } else {
+        None
+    };
+    let config = command(
+        &executable,
+        &["debug", "config"],
+        selected.as_ref().map(|s| s.0.as_path()),
+    )
+    .await?;
+    let Some(config) = config else {
+        return if session.is_some() || std::env::var_os("SPEC_OPENCODE").is_some() {
+            Err(CONFIG_ERROR)
+        } else {
+            Ok(None)
+        };
+    };
     let config: Value = serde_json::from_slice(&config).map_err(|_| CONFIG_ERROR)?;
+    let (provider, model) = match selected {
+        Some((_, provider, model)) => (provider, model),
+        None => match default_model(&config)? {
+            Some(model) => model,
+            None => return Ok(None),
+        },
+    };
 
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|p| !p.is_empty())
@@ -53,20 +99,7 @@ pub async fn from_env() -> Result<Option<Completion>, &'static str> {
         }
         serde_json::from_str(content).map_err(|_| CONFIG_ERROR)?
     } else if let Some(data) = data {
-        match File::open(data.join("opencode/auth.json")) {
-            Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take((LIMIT + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| CONFIG_ERROR)?;
-                if bytes.len() > LIMIT {
-                    return Err(CONFIG_ERROR);
-                }
-                serde_json::from_slice(&bytes).map_err(|_| CONFIG_ERROR)?
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
-            Err(_) => return Err(CONFIG_ERROR),
-        }
+        read_json(&data.join("opencode/auth.json"))?
     } else {
         Value::Null
     };
@@ -75,12 +108,60 @@ pub async fn from_env() -> Result<Option<Completion>, &'static str> {
     Ok(Some(completion))
 }
 
+fn read_json(path: &Path) -> Result<Value, &'static str> {
+    match File::open(path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|_| CONFIG_ERROR)?;
+            if bytes.len() > LIMIT {
+                return Err(CONFIG_ERROR);
+            }
+            serde_json::from_slice(&bytes).map_err(|_| CONFIG_ERROR)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(_) => Err(CONFIG_ERROR),
+    }
+}
+
+fn default_model(config: &Value) -> Result<Option<(String, String)>, &'static str> {
+    if !config.is_object() {
+        return Err(CONFIG_ERROR);
+    }
+    let agent_model = config["default_agent"]
+        .as_str()
+        .and_then(|agent| config["agent"][agent].get("model"));
+    if let Some(model) = agent_model.or_else(|| config.get("model")) {
+        let (provider, model) = model
+            .as_str()
+            .and_then(|m| m.split_once('/'))
+            .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+            .ok_or(CONFIG_ERROR)?;
+        return Ok(Some((provider.into(), model.into())));
+    }
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")));
+    let Some(state) = state else { return Ok(None) };
+    let state = read_json(&state.join("opencode/model.json"))?;
+    // OpenCode records model-picker selections newest first; never scan session history.
+    Ok(state["recent"].as_array().and_then(|recent| {
+        recent.iter().find_map(|entry| {
+            let provider = entry["providerID"].as_str().filter(|v| !v.is_empty())?;
+            let model = entry["modelID"].as_str().filter(|v| !v.is_empty())?;
+            Some((provider.into(), model.into()))
+        })
+    }))
+}
+
 // Capture credential-bearing CLI output privately, with both time and size limits.
 async fn command(
     executable: &OsStr,
     args: &[&str],
     directory: Option<&Path>,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Option<Vec<u8>>, &'static str> {
     let mut command = Command::new(executable);
     command
         .args(args)
@@ -92,7 +173,11 @@ async fn command(
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
-    let mut child = command.spawn().map_err(|_| CONFIG_ERROR)?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(CONFIG_ERROR),
+    };
     let pid = child.id().ok_or(CONFIG_ERROR)?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let mut bytes = Vec::new();
@@ -107,7 +192,7 @@ async fn command(
         if bytes.len() > LIMIT || !child.wait().await.map_err(|_| CONFIG_ERROR)?.success() {
             return Err(CONFIG_ERROR);
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     })
     .await;
     // Include any helper processes in timeout/output-limit cleanup.

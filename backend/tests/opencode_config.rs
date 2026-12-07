@@ -147,6 +147,7 @@ esac
             .current_dir(&self.server_dir)
             .env("HOME", self.root.path().join("home"))
             .env("XDG_DATA_HOME", self.root.path().join("data"))
+            .env("XDG_STATE_HOME", self.root.path().join("state"))
             .env("PATH", self.root.path().join("bin"))
             .env("SPEC_WORKSPACE", self.root.path().join("workspace"))
             .env("SPEC_UI_DIR", self.root.path().join("ui"))
@@ -163,6 +164,16 @@ esac
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        command
+    }
+
+    fn automatic(&self) -> Command {
+        let mut command = self.server();
+        command
+            .env_remove("SPEC_OPENCODE_SESSION_ID")
+            .env_remove("SPEC_AI_ENV_FILE")
+            .env_remove("SPEC_OPENCODE")
+            .env("FIXTURE_SESSION_DIR", &self.server_dir);
         command
     }
 
@@ -410,7 +421,7 @@ async fn selector_alias_explicit_precedence_and_default_executable() {
 }
 
 #[tokio::test]
-async fn no_bound_session_does_not_guess_from_local_database() {
+async fn explicit_empty_env_file_disables_automatic_discovery() {
     let f = Fixture::new(false);
     let mut command = f.server();
     command.env_remove("SPEC_OPENCODE_SESSION_ID");
@@ -706,4 +717,154 @@ async fn timeout_kills_descendant_holding_cli_stdout_open() {
     // A reparented child can briefly remain a zombie before init reaps it.
     let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
     assert!(stat.is_err() || stat.unwrap().split_once(") ").unwrap().1.starts_with('Z'));
+}
+
+#[tokio::test]
+async fn automatic_configured_model_needs_no_session_or_database() {
+    let f = Fixture::new(false);
+    fs::remove_file(&f.db).unwrap();
+    f.config(json!({"model":"openai/display-name", "provider":{"openai":{
+        "models":{"display-name":{"id":"api-model"}}
+    }}}));
+    running(&f, f.automatic(), Some(("openai", "api-model", STORE_KEY))).await;
+    f.assert_calls("debug config\n");
+    assert!(!f.db.exists());
+}
+
+#[tokio::test]
+async fn automatic_default_agent_model_takes_precedence() {
+    let f = Fixture::new(false);
+    f.config(
+        json!({"default_agent":"helper", "agent":{"helper":{"model":"openai/agent-model"}},
+        "model":"azure/wrong-model"}),
+    );
+    running(
+        &f,
+        f.automatic(),
+        Some(("openai", "agent-model", STORE_KEY)),
+    )
+    .await;
+    f.assert_calls("debug config\n");
+}
+
+#[tokio::test]
+async fn automatic_recent_model_uses_xdg_or_home_without_scanning_sessions() {
+    for xdg in [true, false] {
+        let f = Fixture::new(false);
+        fs::remove_file(&f.db).unwrap();
+        let state = f.root.path().join(if xdg {
+            "state/opencode"
+        } else {
+            "home/.local/state/opencode"
+        });
+        private_dir(&state);
+        fs::write(
+            state.join("model.json"),
+            json!({"recent":[
+                {"bad":"entry"},
+                {"providerID":"openai", "modelID":"recent-model"},
+                {"providerID":"openai", "modelID":"older-model"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut command = f.automatic();
+        if !xdg {
+            command.env_remove("XDG_STATE_HOME");
+        }
+        running(&f, command, Some(("openai", "recent-model", STORE_KEY))).await;
+        f.assert_calls("debug config\n");
+        assert!(!f.db.exists());
+    }
+}
+
+#[tokio::test]
+async fn automatic_configured_model_does_not_read_recent_state() {
+    let f = Fixture::new(false);
+    f.config(json!({"model":"openai/configured-model"}));
+    let state = f.root.path().join("state/opencode");
+    private_dir(&state);
+    fs::write(state.join("model.json"), "fixture-secret-malformed-state").unwrap();
+    running(
+        &f,
+        f.automatic(),
+        Some(("openai", "configured-model", STORE_KEY)),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn automatic_unavailable_configuration_keeps_editor_and_settings_accessible() {
+    for case in [
+        "no-model",
+        "no-cli",
+        "bad-config",
+        "bad-state",
+        "oversized-state",
+        "unsupported",
+        "oauth",
+    ] {
+        let f = Fixture::new(false);
+        match case {
+            "no-cli" => fs::remove_file(&f.executable).unwrap(),
+            "bad-config" => fs::write(&f.config, "fixture-secret-malformed-config").unwrap(),
+            "bad-state" | "oversized-state" => {
+                let state = f.root.path().join("state/opencode");
+                private_dir(&state);
+                fs::write(
+                    state.join("model.json"),
+                    if case == "bad-state" {
+                        "fixture-secret-malformed-state".into()
+                    } else {
+                        " ".repeat(1024 * 1024 + 1)
+                    },
+                )
+                .unwrap();
+            }
+            "unsupported" => f.config(json!({"model":"unsupported/model"})),
+            "oauth" => {
+                f.config(json!({"model":"openai/model"}));
+                f.auth(json!({"openai":{"type":"oauth", "access":"fixture-secret-oauth"}}));
+            }
+            _ => {}
+        }
+        running(&f, f.automatic(), None).await;
+        f.assert_calls(if case == "no-cli" {
+            ""
+        } else {
+            "debug config\n"
+        });
+    }
+}
+
+#[tokio::test]
+async fn azure_environment_and_saved_settings_override_automatic_selection() {
+    let f = Fixture::new(false);
+    f.config(json!({"model":"openai/automatic-model"}));
+    fs::write(f.server_dir.join(".env"), DOTENV).unwrap();
+    running(
+        &f,
+        f.automatic(),
+        Some(("azure", "dotenv-model", "fixture-secret-dotenv")),
+    )
+    .await;
+    f.assert_calls("");
+
+    let f = Fixture::new(false);
+    f.config(json!({"model":"openai/automatic-model"}));
+    fs::write(
+        &f.settings,
+        json!({"provider":"openai", "model":"saved-model",
+        "endpoint":"https://api.openai.com/v1", "apiVersion":"", "apiKey":SAVED_KEY})
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&f.settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let view = running(
+        &f,
+        f.automatic(),
+        Some(("openai", "saved-model", SAVED_KEY)),
+    )
+    .await;
+    assert_eq!(view["source"], "settings");
 }

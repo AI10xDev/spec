@@ -1,6 +1,7 @@
 import "./retirement-guard"
 import { test, expect, type BrowserContext, type Page } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
+import type { Output } from "../src/tabs"
 
 // Mocked APIs exercise the real frontend without Rust, provider calls or builds.
 // Promoted from planning/editor-chat.spec.ts; planning evidence is kept unchanged.
@@ -15,11 +16,12 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await server?.close() })
 
-async function fixture(context: BrowserContext, page: Page, options: { execution?: boolean; chat?: boolean; completion?: boolean; logError?: boolean; empty?: boolean } = {}) {
-  const state = { content: "  Build a tool", requests: [] as Record<string, unknown>[], logs: 0, fileWrites: 0, unexpected: [] as string[] }
+async function fixture(context: BrowserContext, page: Page, options: { execution?: boolean; chat?: boolean; completion?: boolean; logError?: boolean; empty?: boolean; output?: Output } = {}) {
+  const state = { content: "  Build a tool", output: options.output ?? null, requests: [] as Record<string, unknown>[], logs: 0, fileWrites: 0, mutations: [] as string[], unexpected: [] as string[] }
   await context.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
+    if (method !== "GET" && path !== "/api/chat" && path !== "/api/completions") state.mutations.push(`${method} ${path}`)
     if (path === "/api/config") return route.fulfill({ json: { execution: options.execution ?? false, chat: options.chat ?? true, completion: options.completion ?? false, realtime: false, azureRealtime: false } })
     if (path === "/api/files") return route.fulfill({ json: options.empty ? [] : [{ name, bytes: 14, modified: 1 }] })
     if (path === `/api/files/${name}`) {
@@ -30,9 +32,10 @@ async function fixture(context: BrowserContext, page: Page, options: { execution
       state.logs++
       return options.logError
         ? route.fulfill({ status: 503, json: { error: "Mock log unavailable" } })
-        : route.fulfill({ json: null })
+        : route.fulfill({ json: state.output })
     }
-    if (path === `/api/files/${name}/run`) return route.fulfill({ json: null })
+    if (path === `/api/files/${name}/run`) return route.fulfill({ json: state.output })
+    if (state.output && path === `/api/runs/${state.output.id}` && method === "GET") return route.fulfill({ json: state.output })
     if (path === "/api/queued-builds") return route.fulfill({ json: [] })
     if (path === "/api/repository") return route.fulfill({ json: { connected: false, dirty: false, directory: null, model: "fixture" } })
     if (path === "/api/completions") return route.fulfill({ json: { suffix: " next" } })
@@ -153,8 +156,65 @@ test("existing: provider-unconfigured chat opens but cannot invent an answer", a
   const state = await fixture(context, page, { chat: false })
   const chat = await openChat(page)
   await expect(chat.getByText(/AI chat is not configured/)).toBeVisible()
+  await expect(chat.getByText(/automatically checks your local OpenCode provider and model/)).toBeVisible()
   await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
   expect(state.requests).toHaveLength(0)
+})
+
+test("remote build chat sends fresh live logs without inline completion or mutations", async ({ page, context }) => {
+  const output: Output = { id: "remote-build-run", name, status: "running", output: "Builder started", truncated: false, recoverable: true }
+  const state = await fixture(context, page, { execution: true, chat: true, completion: false, output })
+  const chat = await openChat(page)
+  const chatContext = chat.getByRole("region", { name: "Chat context" })
+  await expect(chatContext).toContainText(output.id)
+  await expect(chat.locator(".badge")).toHaveText("running")
+  await expect(chatContext).toContainText("Unless saved workspace Settings override it")
+  await expect(chatContext).toContainText("remote build host's Azure Astra provider")
+  await expect(chatContext).toContainText("read-only with no tools")
+  await expect(page.getByRole("checkbox", { name: "Trailing completions" })).toBeDisabled()
+  await expect(page.getByRole("checkbox", { name: "Trailing completions" })).not.toBeChecked()
+  state.output = { ...output, status: "completed", output: "Builder finished: smoke checks passed; awaiting approval." }
+  await chat.getByRole("textbox", { name: "Your question" }).fill("What do the live build logs say?")
+  await chat.getByRole("button", { name: "Ask", exact: true }).click()
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.logs).toBe(1)
+  expect(state.requests).toEqual([{
+    name, spec: state.content, unsaved: false,
+    output: { id: output.id, status: "completed", output: state.output.output, truncated: false },
+    messages: [{ role: "user", content: "What do the live build logs say?" }],
+  }])
+  await chat.getByText("Inspect last answer input", { exact: true }).click()
+  await expect(chat.locator(".chat-answer-context")).toContainText("completed")
+  await expect(chat.locator(".chat-answer-context pre").last()).toHaveText(state.output.output)
+  expect(state.fileWrites).toBe(0)
+  expect(state.mutations).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+test("unavailable remote chat directs setup to the build host without a session ID prompt", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true, chat: false, completion: false })
+  const chat = await openChat(page)
+  const warning = chat.getByText(/AI chat is not configured/)
+  await expect(warning).toContainText("remote chat is not configured")
+  await expect(warning).toContainText("build host's Azure configuration for azure/gpt-6-astra")
+  await expect(warning).toContainText("no session ID is needed")
+  await expect(warning).toContainText("return to this window to refresh chat availability")
+  await expect(warning).toContainText("Remote failures do not fall back to local AI")
+  await expect(chat.getByRole("region", { name: "Chat context" })).toContainText("saving an execution profile blocks staged builds")
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
+  await expect(chat.getByRole("button", { name: "Ask", exact: true })).toBeDisabled()
+  await expect(chat.getByRole("textbox", { name: /session.*id/i })).toHaveCount(0)
+  await expect(chat.getByText(/SPEC_OPENCODE_SESSION_ID|Choose a provider in workspace Settings/)).toHaveCount(0)
+  expect(state.requests).toHaveLength(0)
+  expect(state.mutations).toEqual([])
+  expect(state.unexpected).toEqual([])
+  // Returning after a host-side fix refreshes capabilities without a Settings save.
+  await context.route("**/api/config", (route) => route.fulfill({ json: { execution: true, chat: true, completion: false, realtime: false, azureRealtime: false } }))
+  await chat.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeEnabled()
+  await expect(warning).toHaveCount(0)
+  expect(state.requests).toHaveLength(0)
+  expect(state.mutations).toEqual([])
 })
 
 test("Shift+Tab accepts a visible ghost suggestion, with one undo step", async ({ page, context }) => {
