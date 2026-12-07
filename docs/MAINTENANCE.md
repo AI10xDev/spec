@@ -43,6 +43,14 @@ no new run is admitted by this exception, and ordinary enabled-work backoff and
 new-cycle cooldown remain in force. An unavailable remote still means unconfirmed
 cancellation, not a fabricated successful Stop.
 
+The panel keeps status, Stop and Close ahead of source/binding guidance, including
+on narrow screens; the remaining details scroll without covering the workspace.
+State reads are serialized: the next GET starts five seconds after the previous
+read settles, not every five seconds regardless of latency. A read that exceeds
+30 seconds is aborted, reports a stale-state warning and retries after the same
+gap. Closing aborts the read and clears polling. Writes invalidate older reads;
+polling never retries a mutation or dispatches maintenance work.
+
 A finding or patch pauses the source for review. Closing the panel only stops UI
 polling. Turning Off persists generation revocation before cancellation I/O and
 prevents new implementation/publication admission. Turning on the other mode does

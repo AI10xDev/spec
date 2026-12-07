@@ -20,6 +20,7 @@ async function fixture(context: BrowserContext, page: Page, options: { execution
   await context.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
+    if (path === "/api/maintenance/sessions" && method === "GET") return route.fulfill({ json: { session: null, source: null, publication: "per_milestone_review", usage: null } })
     if (path === "/api/config") return route.fulfill({ json: { execution: options.execution ?? false, chat: options.chat ?? true, completion: options.completion ?? false, realtime: false, azureRealtime: false } })
     if (path === "/api/files") return route.fulfill({ json: options.empty ? [] : [{ name, bytes: 14, modified: 1 }] })
     if (path === `/api/files/${name}`) {

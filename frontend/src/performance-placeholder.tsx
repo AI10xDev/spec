@@ -58,20 +58,32 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
   useEffect(() => {
     alive.current = true
     close.current?.focus()
-    const controller = new AbortController()
+    let disposed = false
+    let controller: AbortController | undefined
+    let timer: ReturnType<typeof setTimeout>
+    const schedule = () => { if (!disposed) timer = setTimeout(() => void refresh(), 5000) }
     async function refresh() {
-      if (updating.current) return
+      if (disposed) return
+      if (updating.current) { schedule(); return }
       const n = ++sequence.current
+      controller = new AbortController()
+      const signal = controller.signal
+      // Only reads are retried. A hung read must not hold the panel indefinitely.
+      const timeout = setTimeout(() => controller?.abort(), 30000)
       try {
-        const next = await client.current<MaintenanceView>("/maintenance/sessions", undefined, undefined, controller.signal)
-        if (alive.current && n === sequence.current) { setView(next); setError("") }
+        const next = await client.current<MaintenanceView>("/maintenance/sessions", undefined, undefined, signal)
+        if (!disposed && !signal.aborted && n === sequence.current) { setView(next); setError("") }
       } catch (e) {
-        if (alive.current && n === sequence.current && !controller.signal.aborted) setError(String(e))
+        if (!disposed && n === sequence.current) setError(signal.aborted ? "Maintenance read timed out; retrying shortly. Displayed state may be stale." : String(e))
+      } finally {
+        clearTimeout(timeout)
+        // Settlement, not a repeating interval, starts the next poll. Writes still
+        // invalidate this read via sequence, even if it resolves after their result.
+        schedule()
       }
     }
     void refresh()
-    const timer = setInterval(() => void refresh(), 5000)
-    return () => { alive.current = false; sequence.current++; controller.abort(); clearInterval(timer) }
+    return () => { disposed = true; alive.current = false; sequence.current++; controller?.abort(); clearTimeout(timer) }
   }, [])
 
   async function update(changes: Partial<MaintenanceSession> & { resume?: boolean }, bind = false) {
@@ -109,7 +121,22 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
   return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
   }}>
-    <h2 id="performance-heading">Performance</h2>
+    <div className="maintenance-heading">
+      <h2 id="performance-heading">Performance</h2>
+      <button ref={close} type="button" onClick={onClose}>Close Performance</button>
+    </div>
+    {view && <>
+      <div className="maintenance-summary">
+        <p role="status">{session?.status ?? "Off"}</p>
+        <button disabled={busy || !session || (!session.bug_review && !session.performance_review && !session.cycle)} onClick={() => void update({ bug_review: false, performance_review: false })}>Stop both reviews</button>
+      </div>
+      <div className="maintenance-controls">
+        <label><input type="checkbox" role="switch" checked={session?.bug_review ?? false} disabled={busy || (!session?.bug_review && !canEnable)} onChange={(e) => void update({ bug_review: e.target.checked })} /> Bug review</label>
+        <label><input type="checkbox" role="switch" checked={session?.performance_review ?? false} disabled={busy || (!session?.performance_review && !canEnable)} onChange={(e) => void update({ performance_review: e.target.checked })} /> Performance review</label>
+        {session?.status === "paused" && !session.cycle && <button disabled={busy} onClick={() => void update({ resume: true })}>Resume after review</button>}
+      </div>
+      {session?.reason && <p>{session.reason}</p>}
+    </>}
     <p>Continuous, bounded source reviews. Closing this panel does not stop enabled sessions. Recurring model use can incur costs; there is no cumulative session budget.</p>
     {!view && !error && <p role="status">Loading maintenance state…</p>}
     {error && <p role="alert">{error}</p>}
@@ -130,13 +157,6 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
         {candidate?.dirty && <p>Save {candidate.name} in the editor before binding. Unsaved text is not uploaded.</p>}
       </div>
       <p>Publication requires a separate exact milestone review. Enabling a switch never authorizes GitHub issues, commits or pushes.</p>
-      <div className="maintenance-controls">
-        <label><input type="checkbox" role="switch" checked={session?.bug_review ?? false} disabled={busy || (!session?.bug_review && !canEnable)} onChange={(e) => void update({ bug_review: e.target.checked })} /> Bug review</label>
-        <label><input type="checkbox" role="switch" checked={session?.performance_review ?? false} disabled={busy || (!session?.performance_review && !canEnable)} onChange={(e) => void update({ performance_review: e.target.checked })} /> Performance review</label>
-        <button disabled={busy || !session || (!session.bug_review && !session.performance_review && !session.cycle)} onClick={() => void update({ bug_review: false, performance_review: false })}>Stop both reviews</button>
-        {session?.status === "paused" && !session.cycle && <button disabled={busy} onClick={() => void update({ resume: true })}>Resume after review</button>}
-      </div>
-      <p role="status">{session?.status ?? "Off"}{session?.reason ? `: ${session.reason}` : ""}</p>
       <p>Next normal cycle/retry: {session?.next_at ? new Date(session.next_at * 1000).toLocaleString() : "None"}. Stop and invalidated-cycle reconciliation bypass this delay. Scheduler installation is separate; a switch alone does not install cron or systemd.</p>
       <p>Usage: unknown (not zero). Last milestone: {view.milestone?.status ?? "none proposed"}.</p>
       {session && <PublicationPanel session={session} milestone={view.milestone} busy={busy} action={action} />}
@@ -145,6 +165,5 @@ export function PerformancePlaceholder({ api, selected, files = [], unsavedNames
       {session?.last_run && <p style={{ overflowWrap: "anywhere" }}>Last run: <code>{session.last_run}</code></p>}
       {session?.report && <details><summary>Last local findings (unverified agent report)</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{session.report}</pre></details>}
     </>}
-    <button ref={close} type="button" onClick={onClose}>Close Performance</button>
   </section>
 }

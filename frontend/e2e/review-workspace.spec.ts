@@ -61,6 +61,7 @@ async function workspace(page: Page, options: { content?: string; completion?: b
     else if (endpoint === "/files") json = Object.entries(files).map(([name, content]) => ({ name, bytes: content.length, modified: 0 }))
     else if (endpoint === "/repository") json = { connected: true, dirty: true, directory: "/fixture", model: "fixture" }
     else if (endpoint === "/queued-builds") json = []
+    else if (endpoint === "/maintenance/sessions") json = { session: null, source: null, publication: "per_milestone_review", usage: null }
     else if (endpoint.startsWith("/runs/")) json = options.runs?.find((item) => item.id === endpoint.split("/")[2]) ?? null
     else if (endpoint.endsWith("/run")) json = options.runs?.find((item) => item.name === endpoint.split("/")[2]) ?? null
     else if (endpoint.startsWith("/files/") && endpoint.slice(7) in files) {
@@ -265,7 +266,7 @@ for (const measured of [true, false]) {
     await expect(page.getByRole("button", { name: "Performance", exact: true })).toBeEnabled()
     await page.getByRole("button", { name: "Performance", exact: true }).click()
     await expect(page.getByRole("button", { name: "Close Performance", exact: true })).toBeEnabled()
-    await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Replacement functionality is not configured.")
+    await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Not configured — configure the execution host in the backend.")
     await expect(page.getByRole("button", { name: "Save repo changes" })).toBeDisabled()
     await expect(page.getByRole("button", { name: "Stop run" })).toBeEnabled()
     mode = "transport"

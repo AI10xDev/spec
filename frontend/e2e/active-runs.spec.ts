@@ -62,6 +62,7 @@ async function workspace(page: Page, options: { execution?: boolean; file?: type
   await page.route("**/api/**", (route) => {
     const pathname = new URL(route.request().url()).pathname
     if (route.request().method() !== "GET") return route.fulfill({ status: 500, json: { error: "Unexpected write" } })
+    if (pathname === "/api/maintenance/sessions") return route.fulfill({ json: { session: null, source: null, publication: "per_milestone_review", usage: null } })
     if (pathname === "/api/config") return route.fulfill({ json: { execution: options.execution ?? true, completion: false, chat: false, realtime: false, azureRealtime: false } })
     if (pathname === "/api/files") return route.fulfill({ json: ["unopened.md", "optimization"].map((name) => ({ name, modified: 0, bytes: 10 })) })
     if (pathname === "/api/repository") return route.fulfill({ json: { connected: true, dirty: true, directory: "/fixture", model: "fixture-model" } })
@@ -337,7 +338,7 @@ test("inspection preserves editor, feedback, placeholder and unrelated file asso
   await expect(page.getByLabel("Run output", { exact: true })).toHaveText(fileRun.output)
   await expect(page.getByLabel("Feedback to build session")).toHaveValue("Keep this feedback")
   await expect(page.getByLabel("Follow output", { exact: true })).not.toBeChecked()
-  await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Replacement functionality is not configured.")
+  await expect(page.getByRole("region", { name: "Performance", exact: true })).toContainText("Not configured — configure the execution host in the backend.")
   await expect(page.getByLabel("Run output", { exact: true })).toHaveText(fileRun.output)
   expect(requests.filter((request) => request.method !== "GET")).toEqual([])
   expect(errors).toEqual([])

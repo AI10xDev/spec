@@ -458,6 +458,13 @@ input::placeholder { color: var(--subtle); opacity: 1; }
 /* Keep enough workspace height to switch focused files while this panel is open. */
 .performance-placeholder { flex-shrink: 0; max-height: min(65dvh, max(160px, calc(100dvh - 430px))); overflow: auto; padding: 16px 24px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-wrap: anywhere; }
 .performance-placeholder p { color: var(--muted); }
+/* Put Stop/status before long source and binding guidance, without a sticky overlay
+   that would obscure the rest of a short/zoomed panel. Focus starts at Close. */
+.maintenance-heading, .maintenance-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.maintenance-heading h2, .maintenance-summary p { margin: 0; }
+.maintenance-summary p { flex: 1; min-width: 0; }
+.maintenance-heading button, .maintenance-summary button { max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 780px) { .performance-placeholder { padding: 12px; } }
 .maintenance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .maintenance-controls label { display: flex; align-items: center; gap: 6px; }
 .maintenance-controls button { max-width: 100%; overflow-wrap: anywhere; }
