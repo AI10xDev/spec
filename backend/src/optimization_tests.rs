@@ -449,6 +449,7 @@ async fn optimization_invalid_uploaded_json_fails_durably_without_root_fallback(
     );
     // Offline recovery preserves the report but cannot authorize a remote handoff.
     original["approvable"] = body!(false);
+    original["approval_blocker"] = body!("The execution configuration differs from this Builder's saved configuration. Restore its original SSH target, workspace, key and client, or start a new Builder with the current configuration.");
     assert_eq!(
         json(request(fresh, "GET", "/api/files/a.md/run", Value::Null).await).await,
         original

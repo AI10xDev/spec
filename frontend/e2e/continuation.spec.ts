@@ -485,6 +485,10 @@ test("staged local edits stay unapprovable after autosave until a new builder us
 })
 
 for (const scenario of [
+  { name: "server input blocker without adaptive ticket", output: { ...builder, approvable: false, approval_blocker: "Builder needs input; revise it with the missing answer before implementation." }, reason: "Builder needs input" },
+  { name: "server saved snapshot mismatch", output: { ...builder, approvable: false, approval_blocker: "The saved spec differs from the snapshot used by this Builder. Save & run a new Builder for the current spec." }, reason: "saved spec differs" },
+  { name: "server stopped run after reload", output: { ...builder, approvable: false, approval_blocker: "Stop was requested for this Builder. Its approval is revoked, even if it later completed." }, reason: "Stop was requested" },
+  { name: "server remote configuration mismatch", output: { ...builder, approvable: false, approval_blocker: "The execution configuration differs from this Builder's saved configuration." }, reason: "execution configuration differs" },
   { name: "missing eligibility", output: { ...builder, approvable: undefined }, reason: "The server has not marked this Builder approvable" },
   { name: "ineligible", output: { ...builder, approvable: false }, reason: "The server has not marked this Builder approvable" },
   { name: "missing report", output: { ...builder, report: null }, reason: "No validated Builder report is available" },

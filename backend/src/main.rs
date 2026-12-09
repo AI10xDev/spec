@@ -228,6 +228,8 @@ struct Output {
     #[serde(default)]
     approvable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<handoff::Ticket>,
 }
 
@@ -1160,6 +1162,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
         stage: job.stage.clone(),
         report: workflow::report(job),
         approvable: workflow::approvable(&app, job)?,
+        approval_blocker: workflow::approval_blocker(&app, job)?,
         handoff: handoff::view(&app, &job.id)?,
     }))
 }
@@ -1215,6 +1218,7 @@ async fn output_log(
                 stage: cached.stage.clone(),
                 report: workflow::report(cached),
                 approvable: workflow::approvable(&app, cached)?,
+                approval_blocker: workflow::approval_blocker(&app, cached)?,
                 handoff: handoff::view(&app, &cached.id)?,
             })));
         }
@@ -1234,7 +1238,7 @@ async fn output_log(
     } else {
         None
     };
-    let (status, recoverable, report, approvable) = {
+    let (status, recoverable, report, approvable, approval_blocker) = {
         // Completed entries can be evicted while SSH is in flight. Restore and
         // retain the cache guard through publication, as ordinary output reads do.
         let _files = app.files.lock().unwrap();
@@ -1282,9 +1286,16 @@ async fn output_log(
                 cached.stage.is_some() && cached.attached,
                 workflow::report(cached),
                 workflow::approvable(&app, cached)?,
+                workflow::approval_blocker(&app, cached)?,
             )
         } else {
-            (status, true, None, false)
+            (
+                status,
+                true,
+                None,
+                false,
+                workflow::approval_blocker(&app, cached)?,
+            )
         }
     };
     // A disk snapshot must not replace the buffer an attached SSH stream is appending to.
@@ -1299,6 +1310,7 @@ async fn output_log(
         stage: job.stage.clone(),
         report,
         approvable,
+        approval_blocker,
         handoff: handoff::view(&app, &job.id)?,
     })))
 }

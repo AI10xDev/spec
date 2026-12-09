@@ -110,6 +110,7 @@ async fn workflow_approval_is_explicit_durable_and_fresh_with_immutable_handoff(
     let builder = start(&state).await;
     let output = finished(&state, &builder).await;
     assert_eq!(output["status"], "completed");
+    assert!(output.get("approval_blocker").is_none());
     assert_eq!(output["stage"], "builder");
     assert_eq!(output["approvable"], true);
     assert_eq!(
@@ -246,22 +247,124 @@ async fn workflow_rejects_active_wrong_remote_legacy_and_persistence_errors() {
         if case == "wrong-remote" {
             state.remote.as_mut().unwrap().target = "other@host".into();
         }
-        assert_eq!(
-            request(
-                state.clone(),
-                "POST",
-                &format!("/api/runs/{id}/approve"),
-                body!({})
-            )
-            .await
-            .status(),
-            StatusCode::CONFLICT,
-            "{case}"
+        let response = request(
+            state.clone(),
+            "POST",
+            &format!("/api/runs/{id}/approve"),
+            body!({}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{case}");
+        let error = json(response).await;
+        let expected = match case {
+            "active" => "SSH attachment is still finalizing",
+            "wrong-remote" => "execution configuration differs",
+            "legacy" => "not a staged Builder",
+            _ => "checkpoint is not durable",
+        };
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{case}: {error}"
         );
         assert_eq!(
             fs::read_to_string(root.path().join("launches")).unwrap(),
             "builder\n",
             "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn workflow_reports_persistent_approval_blockers_without_launching() {
+    for (case, expected) in [
+        ("needs-input", "Builder needs input"),
+        ("stopped", "Stop was requested"),
+        ("queued", "A saved build is queued"),
+        ("stale", "no longer the latest run"),
+        ("claimed", "Implementation was already reserved"),
+        ("wrong-remote", "execution configuration differs"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = fixture(root.path());
+        if case == "needs-input" {
+            fs::write(
+                root.path().join("adaptive-fixture"),
+                body!({
+                    "readiness": "needs_input", "unresolved": ["Which target should be used?"]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        // Manual mode: no adaptive ticket can explain missing input for the UI.
+        let id = start(&state).await;
+        finished(&state, &id).await;
+        match case {
+            "stopped" => queued_builds::stop(&state, &id).ok().unwrap(),
+            "queued" => {
+                let revision = read(root.path(), "a.md").ok().unwrap().revision;
+                let response = request(
+                    state.clone(),
+                    "POST",
+                    &format!("/api/runs/{id}/queued-build"),
+                    body!({"name":"a.md", "revision":revision}),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            "stale" => {
+                let next = start(&state).await;
+                finished(&state, &next).await;
+            }
+            "claimed" => {
+                let _files = state.files.lock().unwrap();
+                let jobs = state.jobs.lock().unwrap();
+                let job = jobs.iter().find(|job| job.id == id).unwrap();
+                handoff::claim(&state, job, &Uuid::new_v4().to_string(), false)
+                    .ok()
+                    .unwrap();
+            }
+            "wrong-remote" => state.remote.as_mut().unwrap().target = "other@host".into(),
+            _ => {}
+        }
+        let launches = fs::read_to_string(root.path().join("launches")).unwrap();
+        let response = request(
+            state.clone(),
+            "GET",
+            &format!("/api/runs/{id}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let output = json(response).await;
+        assert_eq!(output["status"], "completed");
+        assert_eq!(output["approvable"], false);
+        assert!(
+            output["approval_blocker"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{case}: {output}"
+        );
+        if case == "needs-input" {
+            assert!(output.get("handoff").is_none());
+        }
+        let response = request(
+            state.clone(),
+            "POST",
+            &format!("/api/runs/{id}/approve"),
+            body!({}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let error = json(response).await;
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{case}: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("launches")).unwrap(),
+            launches
         );
     }
 }
@@ -590,6 +693,15 @@ async fn workflow_changed_or_missing_saved_spec_is_not_approvable_after_restart(
             let output = json(response).await;
             assert_eq!(output["status"], "completed");
             assert_eq!(output["approvable"], false, "{route}: {output}");
+            let reason = output["approval_blocker"].as_str().unwrap();
+            assert!(
+                reason.contains(if missing {
+                    "saved spec cannot be read"
+                } else {
+                    "saved spec differs"
+                }),
+                "{route}: {output}"
+            );
         }
         assert_eq!(
             request(

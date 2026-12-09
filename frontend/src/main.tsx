@@ -162,7 +162,7 @@ function App() {
     if (output.status.includes("invalid or missing build result")) return "The Builder did not publish a valid report. Plan text in the logs cannot be approved. Check the execution host's staged runner and its result.json publication before starting a new Builder."
     if (output.status !== "completed") return "This Builder did not complete successfully and cannot be approved. Review the harness status and logs below."
     if (!output.report?.trim()) return "No validated Builder report is available. A plan in the logs is not enough. Refresh approval status; if the report is still missing, check the execution host's staged runner and its result.json publication."
-    if (output.approvable !== true) return "The server has not marked this Builder approvable. Refresh approval status. Approval requires the latest durable Builder report, an unchanged saved spec, the same execution host, and no pending queued build."
+    if (output.approvable !== true) return output.approval_blocker?.trim() || "The server has not marked this Builder approvable. Refresh approval status. Approval requires the latest durable Builder report, an unchanged saved spec, the same execution host, and no pending queued build."
     return null
   }
 

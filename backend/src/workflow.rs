@@ -39,35 +39,102 @@ pub(super) fn report(job: &Job) -> Option<String> {
 // Callers hold app.files before app.jobs, so document and queue checks agree
 // with admission. Approval retains both locks through child registration.
 pub(super) fn approvable(app: &App, job: &Job) -> Result<bool> {
-    Ok(ready(app, job)? && !handoff::needs_input(job))
+    Ok(approval_blocker(app, job)?.is_none())
+}
+
+// Use the same predicates for admission and its explanation. In particular,
+// manual builders can need input without having an adaptive handoff ticket.
+pub(super) fn approval_blocker(app: &App, job: &Job) -> Result<Option<String>> {
+    let reason = readiness_blocker(app, job)?;
+    Ok(reason
+        .or_else(|| {
+            handoff::needs_input(job).then_some(
+                "Builder needs input; revise it with the missing answer before implementation.",
+            )
+        })
+        .map(str::to_owned))
 }
 
 // Shared durable readiness; semantic input blockers are applied separately so
 // the adaptive decision can explain needs_input rather than merely stale admission.
 pub(super) fn ready(app: &App, job: &Job) -> Result<bool> {
-    if job.stage.as_deref() != Some("builder")
-        || job.attached
-        || job.recover
-        || job.persistence_error.is_some()
-        || job.dirty
-        || !handoff::available(app, job)?
-        || queued_builds::stopped(app, &job.id)?
-        || validate(job).is_err()
-        || report(job).is_none()
-        || app
-            .remote
-            .as_ref()
-            .is_none_or(|remote| remote.identity() != job.remote_identity)
-    {
-        return Ok(false);
+    Ok(readiness_blocker(app, job)?.is_none())
+}
+
+fn readiness_blocker(app: &App, job: &Job) -> Result<Option<&'static str>> {
+    if job.stage.as_deref() != Some("builder") {
+        return Ok(Some(
+            "This is not a staged Builder run. Save & run a new Builder before approval.",
+        ));
     }
-    if !read(&app.root, &job.name)
-        .is_ok_and(|document| job.snapshot.as_deref() == Some(document.content.as_str()))
-        || queued_builds::pending(app, &job.id)?
-    {
-        return Ok(false);
+    if job.attached {
+        return Ok(Some(
+            "The Builder's SSH attachment is still finalizing. Refresh approval status to recover completion; do not start another run just to recover it.",
+        ));
     }
-    Ok(recovery::latest(app, &job.name)?.as_deref() == Some(&job.id))
+    if job.recover {
+        return Ok(Some(
+            "Builder completion is unconfirmed. Refresh approval status to retrieve the remote result.",
+        ));
+    }
+    if job.persistence_error.is_some() || job.dirty {
+        return Ok(Some(
+            "The Builder checkpoint is not durable. Refresh approval status; if it remains blocked, check the server's private run storage and checkpoint errors.",
+        ));
+    }
+    if !handoff::available(app, job)? {
+        return Ok(Some(
+            "Implementation was already reserved for this Builder. Load the linked Integrator instead of approving again.",
+        ));
+    }
+    if queued_builds::stopped(app, &job.id)? {
+        return Ok(Some(
+            "Stop was requested for this Builder. Its approval is revoked, even if it later completed. Save & run a new Builder when ready.",
+        ));
+    }
+    if validate(job).is_err() {
+        return Ok(Some(
+            "The Builder's workflow metadata is invalid. Check the saved run record and staged runner before starting a new Builder.",
+        ));
+    }
+    if report(job).is_none() {
+        return Ok(Some(
+            "No successful validated Builder report is available. Refresh approval status and check the runner's result publication; log text alone cannot be approved.",
+        ));
+    }
+    if app
+        .remote
+        .as_ref()
+        .is_none_or(|remote| remote.identity() != job.remote_identity)
+    {
+        return Ok(Some(
+            "The execution configuration differs from this Builder's saved configuration. Restore its original SSH target, workspace, key and client, or start a new Builder with the current configuration.",
+        ));
+    }
+    match read(&app.root, &job.name) {
+        Ok(document) if job.snapshot.as_deref() != Some(document.content.as_str()) => {
+            return Ok(Some(
+                "The saved spec differs from the snapshot used by this Builder. Save & run a new Builder for the current spec; refreshing cannot approve changed requirements.",
+            ));
+        }
+        Err(_) => {
+            return Ok(Some(
+                "The saved spec cannot be read. Restore access to the original saved file, then refresh approval status.",
+            ));
+        }
+        _ => {}
+    }
+    if queued_builds::pending(app, &job.id)? {
+        return Ok(Some(
+            "A saved build is queued for this Builder. Resolve or cancel the queued revision, then refresh approval status.",
+        ));
+    }
+    if recovery::latest(app, &job.name)?.as_deref() != Some(&job.id) {
+        return Ok(Some(
+            "This is no longer the latest run for this spec. Load the latest associated output and review that Builder instead.",
+        ));
+    }
+    Ok(None)
 }
 
 pub(super) fn require_approval(app: &App, job: &Job) -> Result<()> {
@@ -77,9 +144,8 @@ pub(super) fn require_approval(app: &App, job: &Job) -> Result<()> {
             "Builder needs input; revise it with the missing answer before implementation".into(),
         ));
     }
-    if !approvable(app, job)? {
-        return Err(Error(StatusCode::CONFLICT,
-            "Only the latest successful builder with a durable validated report on this remote, an unchanged saved spec, and no pending queued build can be approved; active, legacy, stale, or already approved runs cannot be approved".into()));
+    if let Some(reason) = approval_blocker(app, job)? {
+        return Err(Error(StatusCode::CONFLICT, reason));
     }
     // Re-read the authoritative record before accepting, including its permissions.
     let saved = recovery::load(app, &job.id)?;

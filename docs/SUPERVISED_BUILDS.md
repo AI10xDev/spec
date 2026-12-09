@@ -134,6 +134,17 @@ can otherwise keep serving a cached running status after remote completion. This
 check never approves or relaunches work, and a genuinely running Builder or an
 unavailable/invalid result remains blocked.
 
+For a completed report that remains unapprovable after refresh, the server returns
+an `approval_blocker` explanation from the same checks used at approval admission.
+The editor displays the specific blocker instead of a generic eligibility message:
+changed or unreadable saved spec, changed SSH configuration, queued revision,
+stopped/superseded/already-claimed run, checkpoint/finalization problem, or unanswered
+Builder input. Manual Builders can also need input, even without an adaptive
+handoff status. Answer those questions using **Send & revise builder**; refreshing
+does not answer them or authorize implementation. Rebuild/restart the backend and
+reload the updated UI to receive these explanations; older servers still return
+the generic fallback. No eligibility requirement is relaxed.
+
 ## Models, Tools And Questions
 
 **GPT-Astra (`azure/gpt-6-astra`) is the required executing model in both stages**;
