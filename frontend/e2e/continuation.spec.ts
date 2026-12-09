@@ -53,6 +53,49 @@ const buttonName = "Use recommended & continue"
 const savedBuild = { parent_id: running.id, name: "first.md", revision: "acknowledged-snapshot", status: "waiting" }
 const builder = { ...completed, stage: "builder" as const, approvable: true, report: "Validated builder plan\nImplement <safely> and verify end-to-end.", truncated: true }
 
+for (const result of ["completed", "feedback draft", "running", "different run", "unavailable", "request failed", "missing run"] as const) {
+  test(`idle Builder approval checks remote completion: ${result}`, async ({ page }) => {
+    await page.clock.install()
+    const initial = { ...builder, status: "running", recoverable: true, approvable: false, report: null }
+    const { writes, errors } = await workspace(page, initial)
+    let reads = 0
+    let recovered = false
+    await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: recovered ? builder : initial }))
+    await page.route("**/api/files/first.md/run/log", route => {
+      reads++
+      recovered = result === "completed" || result === "feedback draft"
+      if (result === "request failed") return route.fulfill({ status: 502, json: { error: "SSH unavailable" } })
+      return route.fulfill({ json: recovered ? builder
+        : result === "different run" ? { ...builder, id: "replacement-builder" }
+        : result === "unavailable" ? { ...initial, status: "unavailable (SSH failed)" }
+        : result === "missing run" ? null
+        : initial })
+    })
+    if (result === "feedback draft") await page.getByLabel("Feedback to build session").fill("Unsent plan revision")
+    const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+    await expect(approve).toBeDisabled()
+    await page.clock.runFor(29_000)
+    expect(reads).toBe(0)
+    await page.clock.runFor(3_000)
+    await expect.poll(() => reads).toBe(1)
+    if (result === "completed") {
+      await expect(approve).toBeEnabled()
+      await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(builder.report)
+    } else {
+      await expect(approve).toBeDisabled()
+      if (result === "feedback draft") {
+        await expect(approve).toHaveAccessibleDescription(/clear the feedback draft/)
+        await expect(page.getByLabel("Feedback to build session")).toHaveValue("Unsent plan revision")
+      } else await expect(page.getByRole("region", { name: "Builder report", exact: true })).toHaveCount(0)
+    }
+    await page.clock.runFor(5_000)
+    expect(reads).toBe(1)
+    await expect(page.getByRole("textbox", { name: "Edit first.md", exact: true })).toHaveValue("Saved first.md")
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 for (const wake of ["focus", "online", "pageshow", "visibilitychange", "deadline"]) {
   test(`stalled output polling recovers on ${wake} without relaunching`, async ({ page }) => {
     await page.clock.install()

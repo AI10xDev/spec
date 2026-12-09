@@ -126,6 +126,14 @@ Missing/invalid results cannot authorize approval or continuation; result transp
 failures remain unresolved for recovery. Legacy runs without staged metadata need
 a new Builder, not an inferred approval from old logs.
 
+If the approval button says the Builder is still running after its output stops,
+use **Refresh approval status** to check the remote log, completion status and
+validated report without rerunning the spec. The editor also performs this check
+after 30 seconds of unchanged running Builder output: a stalled SSH attachment
+can otherwise keep serving a cached running status after remote completion. This
+check never approves or relaunches work, and a genuinely running Builder or an
+unavailable/invalid result remains blocked.
+
 ## Models, Tools And Questions
 
 **GPT-Astra (`azure/gpt-6-astra`) is the required executing model in both stages**;

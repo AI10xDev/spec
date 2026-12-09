@@ -332,10 +332,25 @@ function App() {
     let cancelled = false
     const controller = new AbortController()
     const timers: ReturnType<typeof setTimeout>[] = []
-    async function poll(output: Output) {
+    async function poll(output: Output, unchangedSince = Date.now()) {
       let linkedChild: string | undefined
       try {
-        const next = await api<Output>(`/runs/${output.id}`, undefined, "GET", controller.signal)
+        let next = await api<Output>(`/runs/${output.id}`, undefined, "GET", controller.signal)
+        if (cancelled) return
+        if (next.output !== output.output || next.status !== output.status) unchangedSince = Date.now()
+        // Attached SSH streams serve cached status, even if the remote Builder
+        // finished while its attachment stalled. Periodically use the same
+        // authoritative recovery as Refresh approval status, without relaunching
+        // work or treating a plan in the log as a completed, validated report.
+        if (next.stage === "builder" && next.status === "running" && next.recoverable && Date.now() - unchangedSince >= 30_000) {
+          unchangedSince = Date.now()
+          const recovered = await api<Output | null>(`/files/${encodeURIComponent(next.name)}/run/log`, undefined, "GET", controller.signal)
+          if (cancelled) return
+          // This endpoint reads the latest associated run. Never adopt another
+          // run's report/eligibility if that association changed during polling.
+          if (recovered?.id === next.id && recovered.name === next.name) next = recovered
+          unchangedSince = Date.now()
+        }
         if (cancelled) return
         setOutputs((items) => {
           const previous = items[next.name]
@@ -359,14 +374,14 @@ function App() {
           if (child.id !== linkedChild || child.name !== next.name) throw new Error("Linked run identity did not match")
           setError(error => error.startsWith(`Could not read linked Integrator ${linkedChild}:`) ? "" : error)
           setOutputs((items) => items[next.name]?.id === next.id ? { ...items, [next.name]: child } : items)
-        } else if (next.recoverable || needsHandoffRead(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
+        } else if (next.recoverable || needsHandoffRead(next.handoff)) timers.push(setTimeout(() => void poll(next, unchangedSince), next.status === "running" ? 650 : 2500))
       } catch (error) {
         if (cancelled) return
         setOutputs((items) => items[output.name]?.id === output.id
           ? { ...items, [output.name]: { ...items[output.name], transportUnavailable: true } }
           : items)
         fail(linkedChild ? `Could not read linked Integrator ${linkedChild}: ${error instanceof Error ? error.message : String(error)}. Showing cached Builder output; status reads will retry without relaunching implementation.` : error)
-        timers.push(setTimeout(() => void poll(output), 2500))
+        timers.push(setTimeout(() => void poll(output, unchangedSince), 2500))
       }
     }
     // A background tab must not leave repository saving blocked by stale status.
