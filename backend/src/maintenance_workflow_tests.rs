@@ -1,6 +1,8 @@
 use super::*;
 #[path = "publication_workflow_tests.rs"]
 mod publication_workflow_tests;
+#[path = "recursive_workflow_tests.rs"]
+mod recursive_workflow_tests;
 
 fn maintenance_fixture(root: &FsPath) -> App {
     let state = fixture(root);

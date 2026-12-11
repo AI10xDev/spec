@@ -14,6 +14,7 @@ import { LaunchMode, HandoffStatus, ApprovalControls, pendingHandoff } from "./h
 import type { HandoffMode, Handoff } from "./handoff"
 import { Settings } from "./settings"
 import { PerformanceButton, PerformancePlaceholder } from "./performance-placeholder"
+import type { FocusedSpec } from "./recursive-performance"
 import { ActiveRuns } from "./active-runs"
 import { RecoveryNotice } from "./recovery-notice"
 import { OutputWindow } from "./output-window"
@@ -87,6 +88,7 @@ function App() {
   const [queueError, setQueueError] = useState("")
   const [queueRefresh, setQueueRefresh] = useState(0)
   const [performance, setPerformance] = useState(false)
+  const [performanceFocus, setPerformanceFocus] = useState<FocusedSpec | null>(null)
   const [activeRuns, setActiveRuns] = useState(false)
   const activeRunsButton = useRef<HTMLButtonElement>(null)
   const performanceButton = useRef<HTMLButtonElement>(null)
@@ -826,7 +828,7 @@ function App() {
   if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} />
 
   return <div className="app">
-    <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div><div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><PerformanceButton buttonRef={performanceButton} open={performance && !settings} disabled={settings} onClick={() => setPerformance(!performance)} /></div></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div><div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><PerformanceButton buttonRef={performanceButton} open={performance && !settings} disabled={settings} onClick={() => { if (!performance) setPerformanceFocus(tab ? { name: tab.name, revision: tab.revision, dirty: dirty(tab), nonempty: !!tab.content.trim() } : null); setPerformance(!performance) }} /></div></div></header>
     <ActiveRuns key={token} open={activeRuns && execution} api={api} knownOutputs={Object.values(outputs)} onClose={() => { setActiveRuns(false); activeRunsButton.current?.focus() }} onOutput={(next) => {
       // A delayed recoverable response cannot undo confirmed completion of the same run.
       const updated = (previous: Output) => !previous.recoverable && next.recoverable ? previous : next.status.startsWith("unavailable")
@@ -835,7 +837,7 @@ function App() {
       // Inspection never associates an unknown run or replaces an unrelated latest run.
       setOutputs((items) => Object.fromEntries(Object.entries(items).map(([name, previous]) => [name, previous.id === next.id ? updated(previous) : previous])))
     }} />
-    {performance && !settings && <PerformancePlaceholder api={api} files={files} unsavedNames={tabs.filter(dirty).map(item => item.name)} onClose={() => { setPerformance(false); performanceButton.current?.focus() }} />}
+    {performance && !settings && <PerformancePlaceholder api={api} focused={performanceFocus} files={files} unsavedNames={tabs.filter(dirty).map(item => item.name)} onClose={() => { setPerformance(false); performanceButton.current?.focus() }} />}
     {analytics && <Analytics api={api} active={active} onClose={() => setAnalytics(false)} />}
     {featureReview && <FeatureReview api={api} onClose={() => setFeatureReview(false)} />}
     {settings && <Settings api={api} onClose={() => setSettings(false)} onChanged={refreshConfig} />}

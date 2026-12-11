@@ -737,6 +737,61 @@ impl Remote {
         result
     }
 
+    pub async fn task_read(
+        &self,
+        operation: &str,
+        plan: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        if !matches!(operation, "base" | "inspect" | "reconcile") {
+            return Err("Read-only task RPC".into());
+        }
+        self.maintenance_request(
+            include_str!("maintenance-task.py"),
+            &serde_json::json!({"operation":operation,"plan":plan}),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn recursive_command(
+        &self,
+        bytes: usize,
+        id: &str,
+        name: &str,
+        session_id: &str,
+        profile_bytes: usize,
+        stage: &str,
+        handoff_bytes: usize,
+        checkout: &str,
+        task: &str,
+    ) -> Command {
+        self.ssh(format!(
+            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            quote(include_str!("remote-build.bash")),
+            quote(&self.directory),
+            bytes,
+            quote(include_str!("remote-alias.bash")),
+            quote(include_str!("remote-supervisor.bash")),
+            quote(id),
+            quote(name),
+            quote(if session_id.is_empty() {
+                "build"
+            } else {
+                "continue"
+            }),
+            quote(include_str!("remote-repository.bash")),
+            quote(session_id),
+            0,
+            profile_bytes,
+            quote(include_str!("remote-provider.bash")),
+            quote(stage),
+            handoff_bytes,
+            quote(checkout),
+            quote(task),
+            quote(include_str!("maintenance-task.py"))
+        ))
+    }
+
     pub async fn maintenance_clean(&self) -> Result<bool, String> {
         let mut child = self
             .ssh(format!(

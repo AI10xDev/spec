@@ -54,6 +54,21 @@ read settles, not every five seconds regardless of latency. A read that exceeds
 gap. Closing aborts the read and clears polling. Writes invalidate older reads;
 polling never retries a mutation or dispatches maintenance work.
 
+Mutation responses also have a **30-second deadline**, including clients that fail
+to settle on abort. Expiry releases the UI wait, not the server operation. Readback
+resumes and **Operation outcome unknown** remains visible even if GET returns the
+old state. Non-Stop mutations are disabled until a confirmed response resolves the
+operation or a successful version-checked Stop revokes prior admission. Stop becomes
+available after fresh readback; it is not automatically submitted. A conflict or lost
+Stop response remains uncertain and requires another fresh read. The original
+mutation is never automatically retried. A definitive pre-admission rebind conflict
+(HTTP 409) permits explicit refresh/reselection; it does not strand an unbound panel
+or clear uncertainty from an earlier operation. An uncertainty flag survives panel closure
+and same-tab reload via session storage (in-memory fallback when storage is blocked);
+it stores no spec, token or report. Closing during a write leaves it uncertain.
+A confirmed Stop does not establish that an external publication failed or rolled
+back: the separately persisted milestone still requires effect reconciliation.
+
 A finding or patch pauses the source for review. Closing the panel only stops UI
 polling. Turning Off persists generation revocation before cancellation I/O and
 prevents new implementation/publication admission. Turning on the other mode does
@@ -170,6 +185,16 @@ capacity exhaustion pauses admission rather than pruning uncertain work. An oper
 must review/archive those records and patches when needed. Cleanup interrupted
 between remote deletion and the backend checkpoint may require stopped-reservation
 reconciliation; it never just launches a replacement cycle.
+
+## Separate recursive batches
+
+The focused-editor [recursive workflow](RECURSIVE_MAINTENANCE.md) adds its own exact
+batch draft/approval, evidence ledger, feedback and supervised local commit-only path.
+It is separate from these legacy switches and exact external-publication controls.
+Legacy settings and stored sessions gain no new authority. Recursive task checkout
+retention protects its run history from seven-day pruning and whole-checkout retirement;
+legacy original-base clean audits remain unchanged. Read the separate document for
+batch limits, cancellation uncertainty, retention capacity and runtime prerequisites.
 
 ## Authenticated API
 

@@ -47,6 +47,8 @@ fi
 admission_mode=$mode
 source_project=$(pwd -P)
 checkout_id=${15:-}
+task_binding=${16:-}
+task_helper=${17:-}
 isolated_new=
 [[ ! -e .spec-isolated-source && ! -L .spec-isolated-source ]] || {
     printf '%s\n' '[remote] Isolated checkouts require their original source-bound launch protocol.' >&2
@@ -317,17 +319,26 @@ if [[ $admission_mode == isolated ]]; then
             IFS= read -r -d '' bound_source && IFS= read -r -d '' bound_git && IFS= read -r -d '' bound_base &&
             ! IFS= read -r -d '' trailing && [[ -z $trailing && $bound_source == "$source_project" && $bound_git == "$git_directory" && $bound_base == "$base" ]]
         } < .spec-isolated-source || reject 'Source binding or base changed; start a new reviewed cycle.'
-        [[ -d .git && ! -L .git && -O .git && $(git rev-parse --show-toplevel) == "$(pwd -P)" && $(git rev-parse --verify HEAD) == "$base" ]] || reject 'Isolated checkout identity or HEAD changed.'
+        [[ -d .git && ! -L .git && -O .git && $(git rev-parse --show-toplevel) == "$(pwd -P)" ]] || reject 'Isolated checkout identity changed.'
+        [[ -n $task_binding || $(git rev-parse --verify HEAD) == "$base" ]] || reject 'Isolated checkout HEAD changed.'
+    fi
+    if [[ -n $task_binding ]]; then
+        [[ -n $task_helper && -n $maintenance_record ]] || reject 'Recursive task requires retained protocol and source owner.'
+        python3 -I -B -c 'import json,sys; ns={"__name__":"task_protocol"}; exec(sys.argv[1],ns); ns["setup"](sys.argv[2],json.loads(sys.argv[3]),sys.argv[4])' "$task_helper" "$PWD" "$task_binding" "$5" || reject 'Retained task setup/reconciliation failed.'
+    else
+        [[ ! -e $registry/retained-$checkout_id && ! -L $registry/retained-$checkout_id && ! -e .spec-runs/task-v1.json && ! -L .spec-runs/task-v1.json ]] || reject 'Retained checkout requires recursive launch protocol.'
     fi
 fi
 # Retain ordinary completed runs for seven days; keep full optimization reports.
 # Never prune a running supervisor.
+if [[ -z $task_binding ]]; then
 find "$runs" -mindepth 2 -maxdepth 2 -name status -type f -mmin +10080 -printf '%h\0' |
     while IFS= read -r -d '' expired; do
         [[ ! -e "$expired/report.jsonl" ]] || continue
         [[ -z $registry || ( ! -e "$registry/${expired##*/}" && ! -L "$registry/${expired##*/}" ) ]] || continue
         rm -rf -- "$expired"
     done
+fi
 head -c "$2" > "$directory/snapshot.md"
 [[ $(wc -c < "$directory/snapshot.md") -eq "$2" ]] || { echo '[remote] incomplete snapshot' >&2; exit 125; }
 if [[ $mode == optimize ]]; then

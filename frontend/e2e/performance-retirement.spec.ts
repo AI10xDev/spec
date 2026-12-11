@@ -104,7 +104,14 @@ for (const width of [320, 390, 1440]) {
       const output = await popup
       await expect(output.getByRole("button", { name: "Restore output", exact: true })).toBeVisible()
       await expect(output.getByRole("button", { name: "Performance output", exact: true })).toHaveCount(0)
-      await output.getByRole("button", { name: "Restore output", exact: true }).click()
+      // Restore intentionally closes this popup during the click. Accept only
+      // that closure race, then prove the parent actually restored the controls.
+      await output.getByRole("button", { name: "Restore output", exact: true }).click({ noWaitAfter: true }).catch(error => {
+        if (!output.isClosed() || !String(error).includes("has been closed")) throw error
+      })
+      await expect.poll(() => output.isClosed()).toBe(true)
+      await expect(page.getByRole("button", { name: "Maximize output", exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Restore output here", exact: true })).toHaveCount(0)
       await page.clock.fastForward(10_000)
       await expect(page.getByRole("button", { name: "Run Gemma RL (built)", exact: true })).toHaveCount(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

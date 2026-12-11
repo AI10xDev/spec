@@ -1,0 +1,6 @@
+.recursive-performance { border: 1px solid var(--border, #777); border-radius: .6rem; padding: .8rem; margin-block: .6rem; overflow-wrap: anywhere; }
+.recursive-performance label { display: block; margin-block: .6rem; }
+.recursive-performance textarea, .recursive-performance input:not([type=checkbox]) { display: block; box-sizing: border-box; width: 100%; min-width: 0; }
+.recursive-performance fieldset { min-width: 0; }
+.recursive-performance pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.recursive-performance button { white-space: normal; }

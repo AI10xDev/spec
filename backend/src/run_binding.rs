@@ -7,6 +7,15 @@ pub(super) struct Isolated {
     version: u8,
     source_identity: String,
     checkout_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Task>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Task {
+    pub session: String,
+    pub base: String,
 }
 
 impl Isolated {
@@ -15,10 +24,19 @@ impl Isolated {
             version: 1,
             source_identity: source.identity(),
             checkout_id: Uuid::new_v4().to_string(),
+            task: None,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(task) = &self.task {
+            recovery::valid_id(&task.session)?;
+            if !matches!(task.base.len(), 40 | 64)
+                || !task.base.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(invalid("Invalid task base"));
+            }
+        }
         recovery::valid_id(&self.checkout_id)?;
         if self.version != 1
             || self.source_identity.len() != 64

@@ -58,6 +58,31 @@ async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; 
   return { writes, releaseB, observed }
 }
 
+test("a definitively rejected initial bind does not strand an unbound panel", async ({ page }) => {
+  const { writes } = await fixture(page)
+  let rejected = false
+  await page.route("**/api/maintenance/sessions", route => {
+    if (route.request().method() === "PUT" && !rejected) {
+      rejected = true
+      return route.fulfill({ status: 409, json: { error: "Saved revision changed" } })
+    }
+    return route.fallback()
+  })
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("a.md")
+  const bind = page.getByRole("button", { name: "Bind selected saved spec: a.md" })
+  await bind.click()
+  await expect(page.getByRole("alert")).toContainText("Binding rejected")
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("Not bound")
+  await expect(bind).toBeEnabled()
+  expect(writes).toHaveLength(0)
+  // Refresh/retry is an explicit user action after a definitive rejection.
+  await page.getByRole("button", { name: "Refresh saved selection" }).click()
+  await bind.click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("a.md")
+  expect(writes).toHaveLength(1)
+})
+
 test("explicit saved-file binding stays Off and does not retarget with tabs or panel reopening", async ({ page }) => {
   const { writes } = await fixture(page)
   await page.getByRole("button", { name: "Performance", exact: true }).click()

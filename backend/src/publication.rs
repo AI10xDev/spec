@@ -6,7 +6,7 @@ pub(super) const ENVELOPE: &str = "Server-generated exact publication manifest, 
 pub(super) fn terminal(job: &Job) -> bool {
     job.approved_handoff
         .as_ref()
-        .is_some_and(|r| r.report == ENVELOPE)
+        .is_some_and(|r| r.report == ENVELOPE || r.report == recursive::ENVELOPE)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,6 +44,7 @@ pub(super) struct Review {
 }
 #[derive(Clone)]
 pub(super) struct Launch {
+    pub local: bool,
     pub id: String,
     pub name: String,
     pub binding: run_binding::Isolated,
@@ -108,6 +109,9 @@ pub(super) fn load(app: &App, cycle: &str) -> Result<Option<Milestone>> {
 }
 fn current(app: &App, version: u64) -> Result<maintenance::Session> {
     let s = maintenance::load(app)?.ok_or_else(|| conflict("No maintenance session"))?;
+    if s.batch.is_some() {
+        return Err(conflict("Recursive batches do not authorize publication"));
+    }
     if s.version != version || !maintenance::binding_current(app, &s) {
         return Err(conflict(
             "Session/source/spec changed; refresh before review",
@@ -266,6 +270,7 @@ fn launch(s: &maintenance::Session, m: &Milestone) -> Result<Launch> {
         return Err(invalid("Publication instructions exceed runner limit"));
     }
     Ok(Launch {
+        local: false,
         id: m.run_id.clone().unwrap(),
         name: s.name.clone(),
         binding: root,

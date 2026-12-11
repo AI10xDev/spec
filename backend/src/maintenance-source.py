@@ -108,6 +108,8 @@ def main(source, request, audit):
             raise ValueError('lease pointer changed')
         checkout = home / request['checkout']
         if op == 'retire_clean':
+            if os.path.lexists(registry / ('retained-' + request['checkout'])) or os.path.lexists(checkout / '.spec-runs/task-v1.json'):
+                raise ValueError('retained recursive checkout must not be retired')
             private(home, True); private(checkout, True)
             if not audit(str(checkout)) or not shutil.rmtree.avoids_symlink_attacks:
                 raise ValueError('checkout not demonstrably clean')

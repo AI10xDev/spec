@@ -43,6 +43,7 @@ mod publication;
 mod queued_builds;
 mod realtime;
 mod recovery;
+mod recursive;
 mod remote;
 mod research;
 mod research_settings;
@@ -682,7 +683,12 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             approved_handoff = Some(remote::BuildResult {
                 version: 1,
                 stage: "builder".into(),
-                report: publication::ENVELOPE.into(),
+                report: if launch.local {
+                    recursive::ENVELOPE
+                } else {
+                    publication::ENVELOPE
+                }
+                .into(),
             });
             (launch.name, launch.snapshot, None)
         }
@@ -1016,16 +1022,30 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         "build"
     };
     let mut command = if let Some(binding) = &isolated {
-        source_remote.isolated_workflow_command(
-            content.len(),
-            &id,
-            &name,
-            session_id.as_deref().unwrap_or(""),
-            profile_bytes.len(),
-            stage.as_deref().unwrap(),
-            handoff_bytes.len(),
-            binding.checkout_id(),
-        )
+        if let Some(task) = &binding.task {
+            source_remote.recursive_command(
+                content.len(),
+                &id,
+                &name,
+                session_id.as_deref().unwrap_or(""),
+                profile_bytes.len(),
+                stage.as_deref().unwrap(),
+                handoff_bytes.len(),
+                binding.checkout_id(),
+                &serde_json::to_string(task).unwrap(),
+            )
+        } else {
+            source_remote.isolated_workflow_command(
+                content.len(),
+                &id,
+                &name,
+                session_id.as_deref().unwrap_or(""),
+                profile_bytes.len(),
+                stage.as_deref().unwrap(),
+                handoff_bytes.len(),
+                binding.checkout_id(),
+            )
+        }
     } else if let Some(stage) = &stage {
         remote.workflow_command(
             content.len(),
@@ -1491,6 +1511,16 @@ fn router(app: App) -> Router {
             get(maintenance::get).put(maintenance::update),
         )
         .route("/api/maintenance/tick", post(maintenance::tick))
+        .route("/api/maintenance/recursive/draft", post(recursive::draft))
+        .route(
+            "/api/maintenance/recursive/approve",
+            post(recursive::approve),
+        )
+        .route(
+            "/api/maintenance/recursive/feedback",
+            post(recursive::feedback),
+        )
+        .route("/api/maintenance/recursive/cancel", post(recursive::stop))
         .route(
             "/api/maintenance/proposal",
             post(publication::propose).layer(DefaultBodyLimit::max(16 * 1024)),
@@ -1747,6 +1777,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         );
     }
     let queue_worker = queued_builds::spawn(app.clone());
+    let recursive_worker = recursive::spawn(app.clone());
     let server = router(app.clone())
         .fallback(move |request: Request| {
             let ui = ui.clone();
@@ -1782,6 +1813,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
             tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
             queue_worker.abort();
+            recursive_worker.abort();
             let _ = queue_worker.await;
             detach_and_wait(&app).await;
         })

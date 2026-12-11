@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react"
 import type { Ref } from "react"
 import { PublicationPanel } from "./maintenance-publication"
+import { maintenanceRequest, hasUncertainMaintenanceOperation, markMaintenanceUncertain } from "./maintenance-request"
 import type { Milestone } from "./maintenance-publication"
+import { RecursivePerformance } from "./recursive-performance"
+import type { RecursiveBatch, FocusedSpec } from "./recursive-performance"
 
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>
 export type MaintenanceSession = {
@@ -9,6 +12,7 @@ export type MaintenanceSession = {
   bug_review: boolean; performance_review: boolean; interval_seconds: number
   next_at: number; status: string; reason: string
   cycle: { id: string; mode: string } | null; last_run: string | null; report: string | null
+  batch?: RecursiveBatch | null
 }
 export type MaintenanceView = { session: MaintenanceSession | null; source: string | null; publication: string; usage: null; milestone?: Milestone | null }
 
@@ -18,9 +22,10 @@ export function PerformanceButton({ buttonRef, open, disabled, onClick }: {
   return <button ref={buttonRef} type="button" className="primary" title="performance" aria-expanded={open} aria-controls="performance-placeholder" disabled={disabled} onClick={onClick}>Performance</button>
 }
 
-export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onClose }: {
+export function PerformancePlaceholder({ api, files = [], unsavedNames = [], focused = null, onClose }: {
   api: Api
   files?: { name: string }[]; unsavedNames?: string[]; onClose: () => void
+  focused?: FocusedSpec | null
 }) {
   const close = useRef<HTMLButtonElement>(null)
   const client = useRef(api)
@@ -28,6 +33,10 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
   const [view, setView] = useState<MaintenanceView | null>(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const [uncertain, setUncertain] = useState(hasUncertainMaintenanceOperation)
+  const [fresh, setFresh] = useState(false)
+  const mutation = useRef(0)
+  function uncertainty(value: boolean) { markMaintenanceUncertain(value); if (alive.current) setUncertain(value) }
   const sequence = useRef(0)
   const updating = useRef(false)
   const alive = useRef(true)
@@ -52,7 +61,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
   const candidate = choice && files.some(f => f.name === choice) && savedChoice?.name === choice
     ? { ...savedChoice, dirty: unsavedNames.includes(choice) }
     : null
-  const selectionLocked = busy || !!session?.cycle || !!session?.bug_review || !!session?.performance_review
+  const selectionLocked = busy || uncertain || !!session?.cycle || !!session?.bug_review || !!session?.performance_review
   useEffect(() => {
     alive.current = true
     close.current?.focus()
@@ -70,7 +79,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
       const timeout = setTimeout(() => controller?.abort(), 30000)
       try {
         const next = await client.current<MaintenanceView>("/maintenance/sessions", undefined, undefined, signal)
-        if (!disposed && !signal.aborted && n === sequence.current) { setView(next); setError("") }
+        if (!disposed && !signal.aborted && n === sequence.current) { setView(next); setError(""); setFresh(true) }
       } catch (e) {
         if (!disposed && n === sequence.current) setError(signal.aborted ? "Maintenance read timed out; retrying shortly. Displayed state may be stale." : String(e))
       } finally {
@@ -85,37 +94,51 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
   }, [])
 
   async function update(changes: Partial<MaintenanceSession> & { resume?: boolean }, bind = false) {
-    if (updating.current || !view) return
+    const stopping = !bind && changes.bug_review === false && changes.performance_review === false
+    if (updating.current || !view || (uncertain && (!stopping || !fresh))) return
     const name = bind ? candidate?.name : session?.name
     const revision = bind ? candidate?.revision : session?.revision
     if (!name || !revision || (bind && candidate?.dirty)) { setError("Select and save a spec, then bind it before enabling review."); return }
-    updating.current = true; sequence.current++; setBusy(true); setError("")
+    const operation = ++mutation.current
+    updating.current = true; sequence.current++; setBusy(true); setFresh(false); setError(""); uncertainty(true)
     try {
-      const next = await client.current<MaintenanceView>("/maintenance/sessions", {
+      const next = await maintenanceRequest(signal => client.current<MaintenanceView>("/maintenance/sessions", {
         version: session?.version ?? 0, name, revision,
         bug_review: session?.bug_review ?? false, performance_review: session?.performance_review ?? false,
         interval_seconds: session?.interval_seconds ?? 900, rebind: bind, ...changes,
-      }, "PUT")
-      if (alive.current) setView(next)
+      }, "PUT", signal))
+      if (alive.current && operation === mutation.current) { setView(next); uncertainty(false); setFresh(true) }
     } catch (e) {
-      // No optimistic switch: a failed write is never presented as persisted Off.
-      if (alive.current) setError(`${String(e)}. State may have changed; refresh before retrying.`)
+      // Rebind conflicts are pre-admission rejections in maintenance::update,
+      // not ambiguous writes. Never use a failed Stop to clear prior uncertainty.
+      const rejectedBinding = bind && !uncertain && (e as { status?: number })?.status === 409
+      if (alive.current) {
+        if (rejectedBinding) uncertainty(false)
+        setError(rejectedBinding ? `${String(e)}. Binding rejected; refresh the saved selection and session.` : `${String(e)}. State may have changed; refresh before retrying.`)
+      }
     } finally {
       updating.current = false
       if (alive.current) setBusy(false)
     }
   }
   async function action(path: string, body: unknown) {
-    if (updating.current) return
-    updating.current = true; sequence.current++; setBusy(true); setError("")
+    if (updating.current || uncertain) return
+    const operation = ++mutation.current
+    updating.current = true; sequence.current++; setBusy(true); setFresh(false); setError(""); uncertainty(true)
     try {
-      const next = await client.current<MaintenanceView>(path, body)
-      if (alive.current) setView(next)
+      const next = await maintenanceRequest(signal => client.current<MaintenanceView>(path, body, undefined, signal))
+      if (alive.current && operation === mutation.current) { setView(next); uncertainty(false); setFresh(true) }
     } catch (e) {
       if (alive.current) setError(`${String(e)}. Refresh the session; never blindly retry an uncertain publication.`)
     } finally { updating.current = false; if (alive.current) setBusy(false) }
   }
   const canEnable = !!view?.source && !!session
+  if (session?.batch && view) return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose() } }}>
+    <div className="maintenance-heading"><h2 id="performance-heading">Performance</h2><button ref={close} onClick={onClose}>Close Performance</button></div>
+    <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} onView={next => { sequence.current++; setView(next) }} />
+    <p>{session.reason}</p>
+    {session.report && <details><summary>Last cycle report — unverified</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{session.report}</pre></details>}
+  </section>
   return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
   }}>
@@ -123,21 +146,24 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
       <h2 id="performance-heading">Performance</h2>
       <button ref={close} type="button" onClick={onClose}>Close Performance</button>
     </div>
+    {view && focused && !session?.bug_review && !session?.performance_review && !session?.cycle && <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} onView={next => { sequence.current++; setView(next) }} />}
     {view && <>
       <div className="maintenance-summary">
         <p role="status">{session?.status ?? "Off"}</p>
-        <button disabled={busy || !session || (!session.bug_review && !session.performance_review && !session.cycle)} onClick={() => void update({ bug_review: false, performance_review: false })}>Stop both reviews</button>
+        <button disabled={busy || !session || (uncertain && !fresh) || (!uncertain && !session.bug_review && !session.performance_review && !session.cycle)} onClick={() => void update({ bug_review: false, performance_review: false })}>Stop both reviews</button>
       </div>
       <div className="maintenance-controls">
-        <label><input type="checkbox" role="switch" checked={session?.bug_review ?? false} disabled={busy || (!session?.bug_review && !canEnable)} onChange={(e) => void update({ bug_review: e.target.checked })} /> Bug review</label>
-        <label><input type="checkbox" role="switch" checked={session?.performance_review ?? false} disabled={busy || (!session?.performance_review && !canEnable)} onChange={(e) => void update({ performance_review: e.target.checked })} /> Performance review</label>
-        {session?.status === "paused" && !session.cycle && <button disabled={busy} onClick={() => void update({ resume: true })}>Resume after review</button>}
+        <label><input type="checkbox" role="switch" checked={session?.bug_review ?? false} disabled={busy || uncertain || (!session?.bug_review && !canEnable)} onChange={(e) => void update({ bug_review: e.target.checked })} /> Bug review</label>
+        <label><input type="checkbox" role="switch" checked={session?.performance_review ?? false} disabled={busy || uncertain || (!session?.performance_review && !canEnable)} onChange={(e) => void update({ performance_review: e.target.checked })} /> Performance review</label>
+        {session?.status === "paused" && !session.cycle && <button disabled={busy || uncertain} onClick={() => void update({ resume: true })}>Resume after review</button>}
       </div>
       {session?.reason && <p>{session.reason}</p>}
     </>}
+    {!focused && <p>Focus and save a spec in the editor, then reopen Performance to prepare a recursive batch. Legacy maintenance controls are separate.</p>}
     <p>Continuous, bounded source reviews. Closing this panel does not stop enabled sessions. Recurring model use can incur costs; there is no cumulative session budget.</p>
     {!view && !error && <p role="status">Loading maintenance state…</p>}
     {error && <p role="alert">{error}</p>}
+    {uncertain && !busy && <p role="status">Operation outcome unknown. Reading state does not prove cancellation. Do not retry the operation. Stop both reviews after fresh readback to revoke prior admission; retained work still needs reconciliation.</p>}
     {view && <>
       <p style={{ overflowWrap: "anywhere" }}>Source: {view.source ?? "Not configured — configure the execution host in the backend."}<br />Bound spec: <output aria-label="Bound maintenance spec">{session?.name ?? "Not bound"}</output>{session && <> · saved revision <code>{session.revision.slice(0, 12)}</code></>}</p>
       <div className="maintenance-binding">
@@ -157,8 +183,8 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], onC
       <p>Publication requires a separate exact milestone review. Enabling a switch never authorizes GitHub issues, commits or pushes.</p>
       <p>Next normal cycle/retry: {session?.next_at ? new Date(session.next_at * 1000).toLocaleString() : "None"}. Stop and invalidated-cycle reconciliation bypass this delay. Scheduler installation is separate; a switch alone does not install cron or systemd.</p>
       <p>Usage: unknown (not zero). Last milestone: {view.milestone?.status ?? "none proposed"}.</p>
-      {session && <PublicationPanel session={session} milestone={view.milestone} busy={busy} action={action} />}
-      {session?.cycle && !session.bug_review && !session.performance_review && !view.milestone?.run_id && <button disabled={busy} onClick={() => void action("/maintenance/recover-reservation", { version: session.version })}>Reconcile stopped reservation</button>}
+      {session && <PublicationPanel session={session} milestone={view.milestone} busy={busy || uncertain} action={action} />}
+      {session?.cycle && !session.bug_review && !session.performance_review && !view.milestone?.run_id && <button disabled={busy || uncertain} onClick={() => void action("/maintenance/recover-reservation", { version: session.version })}>Reconcile stopped reservation</button>}
       {session?.cycle && <p style={{ overflowWrap: "anywhere" }}>Owned {session.cycle.mode} cycle: <code>{session.cycle.id}</code>. Use the associated spec’s output to inspect its Builder/Integrator.</p>}
       {session?.last_run && <p style={{ overflowWrap: "anywhere" }}>Last run: <code>{session.last_run}</code></p>}
       {session?.report && <details><summary>Last local findings (unverified agent report)</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{session.report}</pre></details>}

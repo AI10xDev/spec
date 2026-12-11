@@ -1,11 +1,14 @@
 # Performance maintenance and legacy retirement
 
-The header **Performance** button opens the continuous maintenance panel.
+The header **Performance** button opens the maintenance panel and captures the
+focused saved spec for the [recursive workflow](docs/RECURSIVE_MAINTENANCE.md).
+Review an exact ten-cycle/sixty-minute batch, then explicitly **Approve & run**;
+validated local task-branch commits are separate from external publication.
 Click, Enter or Space opens it; **Close Performance** or Escape inside the panel
-closes it and returns focus. Settings disables the button. Choose a saved spec
-explicitly in **Spec to maintain**, then **Bind selected saved spec** to capture its
-saved revision with both reviews Off. There is no editor-focus fallback. Selection
-alone never binds or launches work; existing sessions and Stop survive panel closure.
+closes it and returns focus without approving or cancelling. Settings disables the
+button. Legacy review switches retain their separate **Spec to maintain** selector
+and **Bind selected saved spec** action, which keeps both switches Off. Legacy
+selection never falls back to editor focus. Existing sessions survive panel closure.
 The panel reads `/api/maintenance/sessions` and provides persistent review switches,
 Stop and separate milestone publication review. Scheduler installation is separate.
 See [Continuous maintenance](docs/MAINTENANCE.md) for safeguards and operation.

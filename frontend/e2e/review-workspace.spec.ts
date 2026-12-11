@@ -1,8 +1,9 @@
 import "./retirement-guard"
 import { test, expect, type Page, type Route } from "@playwright/test"
 import { spawn, type ChildProcess } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, mkdir, rm } from "node:fs/promises"
 import path from "node:path"
+import { tmpdir } from "node:os"
 
 let server: ChildProcess
 let directory: string
@@ -11,10 +12,12 @@ const tasks = "# Todos\n[\u2713] Implement\n[ ] Verify\n\n"
 const run = (name = "a.md", id = "run-a", output = tasks) => ({ id, name, output, status: "running", truncated: false, recoverable: true, continuable: true })
 
 test.beforeAll(async () => {
-  directory = await mkdtemp("/tmp/opencode/spec-review-workspace-")
+  directory = await mkdtemp(path.join(tmpdir(), "spec-review-workspace-"))
+  const workspace = path.join(directory, "workspace")
+  await mkdir(workspace, { mode: 0o700 })
   server = spawn(path.resolve("../backend/target/debug/spec"), [], {
     cwd: path.resolve("../backend"),
-    env: { HOME: "/tmp/opencode", PATH: process.env.PATH, SPEC_WORKSPACE: directory, SPEC_PORT: "0", SPEC_UI_DIR: path.resolve("dist"), SPEC_AI_ENV_FILE: "/dev/null" },
+    env: { HOME: directory, PATH: process.env.PATH, SPEC_WORKSPACE: workspace, SPEC_SETTINGS_FILE: path.join(directory, "settings", "profile.json"), SPEC_PORT: "0", SPEC_UI_DIR: path.resolve("dist"), SPEC_AI_ENV_FILE: "/dev/null" },
     stdio: ["ignore", "pipe", "pipe"],
   })
   url = await new Promise<string>((resolve, reject) => {

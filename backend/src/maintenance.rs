@@ -39,6 +39,39 @@ pub(super) struct Session {
     pub last_run: Option<String>,
     pub report: Option<String>,
     pub failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<recursive::Batch>,
+}
+
+impl Session {
+    pub(super) fn off(app: &App, name: &str, revision: &str) -> Result<Self> {
+        Ok(Self {
+            schema: 1,
+            id: Uuid::new_v4().to_string(),
+            version: 0,
+            generation: 0,
+            name: name.into(),
+            revision: revision.into(),
+            source_identity: app
+                .remote
+                .as_ref()
+                .ok_or_else(|| invalid("Source missing"))?
+                .identity(),
+            last_milestone: None,
+            bug_review: false,
+            performance_review: false,
+            interval_seconds: 900,
+            next_at: 0,
+            last_mode: "performance".into(),
+            status: "off".into(),
+            reason: String::new(),
+            cycle: None,
+            last_run: None,
+            report: None,
+            failures: 0,
+            batch: None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -97,6 +130,9 @@ pub(super) fn load(app: &App) -> Result<Option<Session>> {
     let s: Session = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("Invalid maintenance storage; dispatch blocked"))?;
     recovery::valid_id(&s.id)?;
+    if let Some(batch) = &s.batch {
+        recursive::validate(batch)?;
+    }
     validate(&s.name)?;
     let hash = |x: &str| x.len() == 64 && x.bytes().all(|b| b.is_ascii_hexdigit());
     if s.schema != 1
@@ -132,7 +168,11 @@ pub(super) fn child(app: &App, c: &Cycle) -> Result<Option<String>> {
     Ok(handoff::load(app, &c.id)?.and_then(|t| t.child_id))
 }
 fn owns(app: &App, c: &Cycle, id: &str) -> Result<bool> {
-    Ok(c.id == id || child(app, c)?.as_deref() == Some(id))
+    Ok(c.id == id
+        || child(app, c)?.as_deref() == Some(id)
+        || load(app)?
+            .and_then(|s| s.batch)
+            .is_some_and(|b| b.commit_run.as_deref() == Some(id)))
 }
 
 // Called inside the final files lock in start_run. This check also blocks save,
@@ -160,12 +200,22 @@ pub(super) fn admit(
         Some(id) => publication::admit(app, &s, id)?,
         None => false,
     };
-    let allowed =
-        publication || start == Some(c.id.as_str()) || (adaptive && parent == Some(c.id.as_str()));
+    let allowed = publication
+        || start == Some(c.id.as_str())
+        || (adaptive && parent == Some(c.id.as_str()))
+        || s.batch
+            .as_ref()
+            .is_some_and(|b| b.commit_run.as_deref() == start && start.is_some());
     if !allowed
         || c.generation != s.generation
         || !mode_enabled(&s, &c.mode)
         || !binding_current(app, &s)
+        || !s
+            .batch
+            .as_ref()
+            .map(|b| recursive::admitted(app, b))
+            .transpose()?
+            .unwrap_or(true)
     {
         return Err(conflict(
             "Source reserved by maintenance; stop/reconcile its cycle before other work",
@@ -183,6 +233,11 @@ pub(super) fn snapshot_current(app: &App, job: &Job) -> Result<Option<bool>> {
     {
         return Ok(Some(
             c.generation == s.generation
+                && s.batch
+                    .as_ref()
+                    .map(|b| recursive::admitted(app, b))
+                    .transpose()?
+                    .unwrap_or(true)
                 && mode_enabled(&s, &c.mode)
                 && binding_current(app, &s)
                 && job.snapshot.as_deref() == Some(c.snapshot.as_str()),
@@ -225,6 +280,13 @@ pub(super) async fn update(
             return Err(invalid("Cycle interval must be 60–86400 seconds"));
         }
         let old = load(&app)?;
+        if old.as_ref().is_some_and(|s| s.batch.is_some())
+            && (input.bug_review || input.performance_review || input.rebind || input.resume)
+        {
+            return Err(conflict(
+                "Recursive batches require their own exact approval; legacy switches cannot renew them",
+            ));
+        }
         if old.as_ref().map_or(0, |s| s.version) != input.version {
             return Err(conflict("Maintenance changed; refresh before retrying"));
         }
@@ -269,6 +331,7 @@ pub(super) async fn update(
                 last_run: None,
                 report: None,
                 failures: 0,
+                batch: None,
             }
         };
         if !disabling || creating || input.rebind {
@@ -324,6 +387,14 @@ pub(super) async fn update(
             });
         let mut ids = Vec::new();
         if revoke {
+            if let Some(b) = &mut s.batch {
+                b.status = if s.cycle.is_some() {
+                    "cancelling"
+                } else {
+                    "cancelled"
+                }
+                .into();
+            }
             s.generation = s
                 .generation
                 .checked_add(1)
@@ -334,6 +405,9 @@ pub(super) async fn update(
                     ids.push(id);
                 }
                 if let Some(id) = publication::load(&app, &c.id)?.and_then(|m| m.run_id) {
+                    ids.push(id);
+                }
+                if let Some(id) = s.batch.as_ref().and_then(|b| b.commit_run.clone()) {
                     ids.push(id);
                 }
             }
@@ -404,6 +478,19 @@ pub(super) async fn tick(
     if let Err(e) = result {
         let _files = app.files.lock().unwrap();
         if let Some(mut s) = load(&app)? {
+            if let Some(b) = &mut s.batch {
+                b.status = "blocked".into();
+                s.bug_review = false;
+                s.performance_review = false;
+                s.generation += 1;
+                s.status = "blocked".into();
+                s.reason = format!(
+                    "Recursive admission blocked: {}. Retained work and evidence preserved; no automatic effect retry.",
+                    e.1
+                );
+                persist(&app, &mut s)?;
+                return Err(e);
+            }
             s.failures = s.failures.saturating_add(1);
             s.next_at = now() + (60u64.saturating_mul(1u64 << s.failures.min(6))).min(3600);
             s.reason = "Dispatch/recovery failed; no duplicate launch. Check the owned run and connection, then retry.".into();
@@ -419,9 +506,52 @@ async fn advance(app: &App) -> Result<()> {
         let _files = app.files.lock().unwrap();
         load(app)?
     };
-    let Some(s) = state else {
+    let Some(mut s) = state else {
         return Ok(());
     };
+    if let Some(b) = &s.batch {
+        let revoked = recursive::cancelled(app, &b.id)?;
+        if b.status == "running"
+            && (revoked || !recursive::active(b) || (s.cycle.is_none() && b.reserved >= 10))
+        {
+            let _files = app.files.lock().unwrap();
+            s = load(app)?.unwrap();
+            s.batch.as_mut().unwrap().status = if revoked {
+                if s.cycle.is_some() {
+                    "cancelling"
+                } else {
+                    "cancelled"
+                }
+            } else {
+                "paused_limit"
+            }
+            .into();
+            s.bug_review = false;
+            s.performance_review = false;
+            s.generation += 1;
+            s.status = if revoked { "stopping" } else { "paused_limit" }.into();
+            s.reason = if revoked { "Durable cancellation recovered; admission revoked before reconciliation." } else { "Batch limit or clock anomaly: admission revoked; cancellation/reconciliation pending, not exhaustion." }.into();
+            persist(app, &mut s)?;
+        }
+        if s.cycle.is_none() && !s.bug_review && s.batch.as_ref().unwrap().status != "draft" {
+            let batch = s.batch.as_ref().unwrap();
+            if batch.reserved > 0 && s.status != "retained" {
+                app.remote
+                    .as_ref()
+                    .ok_or_else(|| conflict("Source unavailable"))?
+                    .maintenance_source("release", &s.id, batch.binding.checkout_id())
+                    .await
+                    .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+                let _files = app.files.lock().unwrap();
+                let mut current = load(app)?.unwrap();
+                if current.version == s.version {
+                    current.status = "retained".into();
+                    persist(app, &mut current)?;
+                }
+            }
+            return Ok(());
+        }
+    }
     // Stop/invalidated bindings take priority over a previous error backoff.
     // Preserve cooldown and exponential retry delay for ordinary enabled work.
     let stopping = s.cycle.as_ref().is_some_and(|c| {
@@ -433,6 +563,9 @@ async fn advance(app: &App) -> Result<()> {
     if let Some(c) = &s.cycle {
         let mut ids = vec![c.id.clone()];
         if let Some(id) = child(app, c)? {
+            ids.push(id);
+        }
+        if let Some(id) = s.batch.as_ref().and_then(|b| b.commit_run.clone()) {
             ids.push(id);
         }
         let milestone = publication::load(app, &c.id)?;
@@ -479,6 +612,30 @@ async fn advance(app: &App) -> Result<()> {
             return Ok(());
         }
         if stopping {
+            let committed =
+                if let Some(plan) = s.batch.as_ref().and_then(|b| b.commit_plan.as_ref()) {
+                    let value = c
+                        .binding
+                        .resolve(
+                            app.remote
+                                .as_ref()
+                                .ok_or_else(|| conflict("Source missing"))?,
+                        )?
+                        .task_read("reconcile", Some(plan))
+                        .await
+                        .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+                    if value["committed"] != true {
+                        return Err(conflict("Cancelled commit requires effect reconciliation"));
+                    }
+                    Some(
+                        value["head"]
+                            .as_str()
+                            .ok_or_else(|| invalid("Missing reconciled HEAD"))?
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
             app.remote
                 .as_ref()
                 .ok_or_else(|| conflict("Source configuration unavailable"))?
@@ -487,6 +644,16 @@ async fn advance(app: &App) -> Result<()> {
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
             let _files = app.files.lock().unwrap();
             let mut current = load(app)?.unwrap();
+            if let Some(b) = &mut current.batch {
+                if let Some(head) = committed {
+                    b.head = head;
+                    b.commit_run = None;
+                    b.commit_plan = None;
+                }
+                if b.status == "cancelling" || b.status == "running" {
+                    b.status = "cancelled".into();
+                }
+            }
             // A cancelled cycle's checkout is retained, never deleted or reused.
             current.last_run = ids.last().cloned();
             current.cycle = None;
@@ -497,7 +664,13 @@ async fn advance(app: &App) -> Result<()> {
                 "Owned work stopped; retained checkout preserved"
             }
             .into();
+            if current.batch.is_some() {
+                current.status = "retained".into();
+            }
             return persist(app, &mut current);
+        }
+        if s.batch.is_some() {
+            return recursive::settle(app, &s, &ids).await;
         }
         let last = recovery::load(app, ids.last().unwrap())?;
         let report = workflow::report(&last);
@@ -600,12 +773,23 @@ async fn advance(app: &App) -> Result<()> {
             return Ok(());
         }
         let mode = next_mode(&s).to_owned();
+        let id = Uuid::new_v4().to_string();
+        let spec = read(&app.root, &s.name)?.content;
+        let snapshot = if s.batch.is_some() {
+            recursive::instructions(&mut s, &id, &spec)?
+        } else {
+            instructions(&mode, &spec)
+        };
         let c = Cycle {
-            id: Uuid::new_v4().to_string(),
+            id,
             generation: s.generation,
-            snapshot: instructions(&mode, &read(&app.root, &s.name)?.content),
+            snapshot,
             mode: mode.clone(),
-            binding: run_binding::Isolated::new(app.remote.as_ref().unwrap()),
+            binding: s
+                .batch
+                .as_ref()
+                .map(|b| b.binding.clone())
+                .unwrap_or_else(|| run_binding::Isolated::new(app.remote.as_ref().unwrap())),
         };
         s.cycle = Some(c.clone());
         s.last_mode = mode;
@@ -651,6 +835,11 @@ pub(super) async fn recover_reservation(
             .cycle
             .as_ref()
             .ok_or_else(|| conflict("No reservation to recover"))?;
+        if s.batch.as_ref().is_some_and(|b| b.commit_plan.is_some()) {
+            return Err(conflict(
+                "Recursive commit requires effect reconciliation, not reservation removal",
+            ));
+        }
         if publication::load(&app, &c.id)?.is_some_and(|m| m.run_id.is_some()) {
             return Err(conflict(
                 "Publication requires external-effect reconciliation, not reservation removal",
@@ -710,6 +899,10 @@ pub(super) async fn recover_reservation(
         }
         current.cycle = None;
         current.status = "off".into();
+        if let Some(b) = &mut current.batch {
+            b.status = "cancelled".into();
+            current.status = "retained".into();
+        }
         current.reason =
             "Reservation reconciled while Off; retained nonempty work was not deleted.".into();
         persist(&app, &mut current)?;
