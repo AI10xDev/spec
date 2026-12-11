@@ -81,7 +81,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
         const next = await client.current<MaintenanceView>("/maintenance/sessions", undefined, undefined, signal)
         if (!disposed && !signal.aborted && n === sequence.current) { setView(next); setError(""); setFresh(true) }
       } catch (e) {
-        if (!disposed && n === sequence.current) setError(signal.aborted ? "Maintenance read timed out; retrying shortly. Displayed state may be stale." : String(e))
+        if (!disposed && n === sequence.current) setError(signal.aborted ? "Maintenance read timed out; retrying shortly. Displayed state may be stale." : `${String(e)}. Unable to refresh maintenance state; retrying shortly. Displayed state may be stale.`)
       } finally {
         clearTimeout(timeout)
         // Settlement, not a repeating interval, starts the next poll. Writes still
@@ -135,7 +135,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
   const canEnable = !!view?.source && !!session
   if (session?.batch && view) return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose() } }}>
     <div className="maintenance-heading"><h2 id="performance-heading">Performance</h2><button ref={close} onClick={onClose}>Close Performance</button></div>
-    <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} onView={next => { sequence.current++; setView(next) }} />
+    <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} readError={error} onView={next => { sequence.current++; setView(next) }} />
     <p>{session.reason}</p>
     {session.report && <details><summary>Last cycle report — unverified</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{session.report}</pre></details>}
   </section>
