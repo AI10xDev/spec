@@ -186,10 +186,10 @@ The host owner must explicitly install OpenCode from
 `e60a017d878486eb6b143e55cb9b9f320091d46d` with the
 [stage-specific models](INSTALLATION.md#configure-models-and-policy), or an equivalent
 staged implementation with the same role assignments.
-Install the checkout's runner and dependencies and rebuild its V2-capable engine;
-copying only `run-spec.sh` is insufficient. Bun is required by the runner. The
-engine is selected by `SPEC_OPENCODE`, otherwise the checkout's host-specific
-compiled binary if present, then an executable `opencode-source` on PATH.
+Rebuild the V2-capable engine on the execution host. For the runner, use the
+[session source included with Spec](../session/README.md) and Bun, or install a
+compatible staged runner from the engine checkout. Copying only `run-spec.sh` is
+insufficient. Set `SPEC_OPENCODE` to the absolute compiled engine path.
 The [installation walkthrough](INSTALLATION.md#install-the-external-runner) covers
 cloning that external checkout, building the engine, configuring models/policy,
 exporting trusted paths and checking the contract without provider work.

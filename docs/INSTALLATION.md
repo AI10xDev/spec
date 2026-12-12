@@ -212,7 +212,8 @@ or bring generated code back automatically.
 
 ### Install The External Runner
 
-The host owner must explicitly install
+Spec includes the [session runner source](../session/README.md), but the engine
+is separate. The host owner must explicitly install
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork) from `main` commit
 `e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation.
 This is a **different repository from Spec**. Neither this Rust binary nor a
@@ -244,11 +245,12 @@ checkout's baseline-build instructions and explicitly select that binary.
 
 Add the following exports to the **trusted execution user's `~/.bash_aliases`**,
 outside any interactive-shell guard. The example uses the checkout above on
-Linux x64; for arm64 change the engine path accordingly:
+Linux x64 and a trusted Spec checkout on the execution host. Replace the runner
+path with the real location; for arm64 change the engine path accordingly:
 
 ```sh
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
-export SPEC_WORKFLOW_RUNNER="$HOME/.local/share/opencode-staged/script/run-spec.sh"
+export SPEC_WORKFLOW_RUNNER=/absolute/path/to/spec/session/script/run-spec.sh
 export SPEC_OPENCODE="$HOME/.local/share/opencode-staged/packages/opencode/dist/opencode-linux-x64/bin/opencode"
 ```
 
