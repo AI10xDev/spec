@@ -252,7 +252,7 @@ billing caps at the provider.
 
 The [paced execution-host engine](../session/README.md#sol-request-pacing) spaces supervised Sol HTTP attempts, including native retries. Its defaults are **187,500 estimated TPM and 187 RPM per engine process**, based on the Australia East deployment's 250,000 TPM and 250 RPM. Set `SPEC_SOL_TPM` and `SPEC_SOL_RPM` to positive integer client targets in the execution user's environment. Divide the budget among simultaneous builds and leave headroom for other clients; the limiter does not coordinate processes or change Azure quota. Builder and supervisor requests to Astra are unaffected.
 
-The token window reserves an estimate for the full serialized request (one token per three UTF-8 bytes) plus requested output, or the model output allowance if omitted. A request larger than the local minute budget fails before sending: reduce context or output rather than waiting. Azure's own estimate can differ, so a provider rate limit is still possible.
+The token window reserves an estimate for the full serialized request (one token per three UTF-8 bytes) plus requested output, or the model output allowance if omitted. If a single request exceeds the local minute budget, the engine lowers the output limit sent to Azure when it can preserve all input and leave at least 1,024 output tokens (or the original allowance if smaller). If that cannot fit, the request fails before sending: reduce context rather than waiting. Azure's own estimate can differ, so a provider rate limit is still possible.
 
 If the Integrator stream reports `rate_limit_exceeded`, check the deployment
 used by its configured `api.id` (normally `gpt-6.2-sol`), not the Builder’s

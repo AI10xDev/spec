@@ -13,19 +13,30 @@ diff --git a/packages/llm/src/route/transport/http.ts b/packages/llm/src/route/t
 +++ b/packages/llm/src/route/transport/http.ts
 @@ -4,2 +4,3 @@
  import { render as renderEndpoint } from "../endpoint"
-+import { estimateSol } from "../sol-pacing"
++import { prepareSol } from "../sol-pacing"
  import { Framing, type Framing as FramingDef } from "../framing"
 @@ -20,2 +21,3 @@
    readonly request: HttpClientRequest.HttpClientRequest
 +  readonly solTokens?: number | undefined
    readonly framing: FramingDef<Frame>
-@@ -126,2 +128,5 @@
-         request: ProviderShared.jsonPost({ url: parts.url, body: parts.bodyText, headers: parts.headers }),
-+        solTokens: prepareInput.request.model.route.id === "spec-paced-azure-sol"
-+          ? estimateSol(parts.bodyText, parts.jsonBody, prepareInput.request.model.route.defaults.limits?.output)
-+          : undefined,
-         framing: input.framing,
-@@ -132,3 +137,3 @@
+@@ -124,6 +126,12 @@
+     }).pipe(
+-      Effect.map((parts) => ({
+-        request: ProviderShared.jsonPost({ url: parts.url, body: parts.bodyText, headers: parts.headers }),
+-        framing: input.framing,
+-      })),
++      Effect.map((parts) => {
++        const sol = prepareInput.request.model.route.id === "spec-paced-azure-sol"
++          ? prepareSol(parts.bodyText, parts.jsonBody, prepareInput.request.model.route.defaults.limits?.output, parts.url)
++          : undefined
++        return {
++          request: ProviderShared.jsonPost({ url: parts.url, body: sol?.bodyText ?? parts.bodyText, headers: parts.headers }),
++          solTokens: sol?.tokens,
++          framing: input.framing,
++        }
++      }),
+     ),
+@@ -132,3 +140,3 @@
        runtime.http
 -        .execute(prepared.request)
 +        .execute(prepared.request, prepared.solTokens)

@@ -30,7 +30,27 @@ export function estimateSol(bodyText: string, body: unknown, outputLimit: number
 }
 
 let pacer: ReturnType<typeof solPacer> | undefined
+const tokenBudget = () => Number(process.env.SPEC_SOL_TPM ?? 187_500)
+
+export function prepareSol(bodyText: string, body: unknown, outputLimit: number | undefined, url: string, tpm = tokenBudget()) {
+  const tokens = estimateSol(bodyText, body, outputLimit)
+  if (tokens <= tpm) return { bodyText, tokens }
+
+  const fields = JSON.parse(bodyText)
+  const key = ["max_output_tokens", "max_completion_tokens", "max_tokens"].find((k) => fields[k] != null)
+    ?? (new URL(url).pathname.endsWith("/responses") ? "max_output_tokens" : "max_completion_tokens")
+  const output = fields[key] ?? outputLimit ?? 16384
+  // Include the output field's wire cost even when the original used a model default.
+  const encode = (limit: number) => JSON.stringify({ ...fields, [key]: limit })
+  const available = tpm - Math.ceil(Buffer.byteLength(encode(output)) / 3)
+  if (!Number.isSafeInteger(output) || !Number.isSafeInteger(available) || available < Math.min(output, 1024))
+    return { bodyText, tokens } // The pacer will reject it without spending budget.
+  const limit = Math.min(output, available)
+  bodyText = encode(limit)
+  return { bodyText, tokens: Math.ceil(Buffer.byteLength(bodyText) / 3) + limit }
+}
+
 export function reserveSol(tokens: number) {
-  pacer ??= solPacer(Number(process.env.SPEC_SOL_TPM ?? 187_500), Number(process.env.SPEC_SOL_RPM ?? 187))
+  pacer ??= solPacer(tokenBudget(), Number(process.env.SPEC_SOL_RPM ?? 187))
   return pacer(performance.now(), tokens)
 }
