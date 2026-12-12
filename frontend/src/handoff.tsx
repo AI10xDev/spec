@@ -59,11 +59,11 @@ export function HandoffStatus({ handoff, disabled, readOnly, onPause, onChild }:
     {!readOnly && handoff.child_id && <button disabled={disabled} onClick={onChild}>Load linked Integrator</button>}
   </section>
 }
-export function ApprovalControls({ blocker, status, recoverable, disabled, adaptive, onApprove, onRefresh }: { blocker: string | null; status: string; recoverable: boolean; disabled: boolean; adaptive: boolean; onApprove: () => void; onRefresh: () => void }) {
+export function ApprovalControls({ blocker, status, recoverable, disabled, adaptive, onApprove, onRefresh }: { blocker: string | null; status: string; recoverable: boolean; disabled: boolean; adaptive: boolean; onApprove: (view: Window | null) => void; onRefresh: () => void }) {
   return <section className="builder-approval" aria-label="Builder approval">
     <p id="builder-approval-help">{blocker ?? "The validated Builder report is ready. Approval starts a fresh Integrator using the unchanged saved snapshot."}</p>
     {blocker && <span>Harness: {status}{recoverable ? " (completion not confirmed)" : ""}.</span>}
-    <button className="primary" disabled={blocker !== null} aria-describedby="builder-approval-help" onClick={onApprove}>{adaptive ? "Review & implement" : "Approve & implement"}</button>
+    <button className="primary" disabled={blocker !== null} aria-describedby="builder-approval-help" onClick={event => onApprove(event.currentTarget.ownerDocument.defaultView)}>{adaptive ? "Review & implement" : "Approve & implement"}</button>
     {blocker && <button disabled={disabled} onClick={onRefresh}>Refresh approval status</button>}
   </section>
 }

@@ -398,6 +398,31 @@ for (const width of [1440, 390]) {
   })
 }
 
+test("detached approval confirms in the output window before starting the Integrator", async ({ page }) => {
+  const { writes, dialogs } = await workspace(page, builder)
+  const opened = page.waitForEvent("popup")
+  await page.getByRole("button", { name: "Maximize output" }).click()
+  const popup = await opened
+  const approve = popup.getByRole("button", { name: "Approve & implement", exact: true })
+  const confirmations: string[] = []
+  popup.on("dialog", async dialog => {
+    confirmations.push(dialog.message())
+    if (confirmations.length === 1) await dialog.dismiss()
+    else await dialog.accept()
+  })
+  await approve.click()
+  expect(dialogs, "the opener must not own the confirmation").toEqual([])
+  expect(confirmations[0]).toContain(builder.id)
+  expect(writes).toEqual([])
+
+  await page.route("**/api/runs/prior-harness/approve", route => route.fulfill({ json: { id: "child" } }))
+  await page.route("**/api/runs/child", route => route.fulfill({ json: { ...completed, id: "child", stage: "integrator", report: "Verified implementation" } }))
+  await approve.click()
+  await expect(popup.getByRole("region", { name: "Integrator report", exact: true })).toContainText("Verified implementation")
+  expect(confirmations).toHaveLength(2)
+  expect(writes).toEqual([{ path: "/api/runs/prior-harness/approve", method: "POST", body: {} }])
+})
+
 for (const queued of [false, true]) {
   test(`staged ${queued ? "queued" : "immediate"} feedback revises builder and never approves`, async ({ page }) => {
     let current = { ...builder, ...(queued ? { status: "running", recoverable: true, approvable: false, report: null } : {}) }

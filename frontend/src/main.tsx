@@ -795,9 +795,9 @@ function App() {
     } catch (error) { fail(error) }
   }
 
-  async function approveRun() {
+  async function approveRun(view: Window | null) {
     if (!canApprove || !output || submitting.current) return
-    if (!window.confirm(`Approve the validated builder report for ${output.name} (${output.id}) and start a fresh integrator to implement it end-to-end? Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. No editor changes or feedback drafts are sent.`)) return
+    if (!view?.confirm(`Approve the validated builder report for ${output.name} (${output.id}) and start a fresh integrator to implement it end-to-end? Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. No editor changes or feedback drafts are sent.`)) return
     const target = output
     submitting.current = true
     setBusy(true)
@@ -1019,7 +1019,7 @@ function App() {
             {!historical && output?.continuable && <BuildProgress key={output.id} output={output} />}
             {output && <RunReport output={output} />}
             {output && <HandoffStatus handoff={output.handoff} disabled={busy || !execution} readOnly={!!historical} onPause={() => void pauseHandoff(output)} onChild={() => void loadHandoffChild(output)} />}
-            {!historical && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={() => void approveRun()} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
+            {!historical && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={approveRun} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}
             <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>
