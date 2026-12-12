@@ -69,6 +69,17 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
   } else if (content.startsWith("DEADLINE\\n") && stage === "integrator") {
     process.stdout.write('[runner ses_deadlinefixture] "Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded"\\n')
     process.exitCode = 1
+  } else if (content.startsWith("STREAM-") && stage === "integrator") {
+    // Replay the runner's settled step text and terminal summary, not provider SSE or engine tool events.
+    const session = fs.readFileSync(process.env.SPEC_BUILD_SESSION_FILE, "utf8").trim()
+    const handoff = JSON.parse(fs.readFileSync(process.env.SPEC_BUILD_HANDOFF_FILE, "utf8"))
+    process.stdout.write("\\n[Integrator " + session + "]\\nRead completed: " + handoff.stage + " handoff.\\n")
+    // Messages after normalization of {error:{code,message}} and a detail-free error event, respectively.
+    const message = content.startsWith("STREAM-AZURE\\n") ? "rate_limit_exceeded: Try later" : "OpenAI Responses stream error"
+    const failure = "Integrator (azure/gpt-6.2-sol) failed: " + JSON.stringify({ type: "unknown", message })
+    process.stdout.write("\\n[runner " + session + "] " + JSON.stringify("Integrator outcome=aborted reportedTokens=128 usage=unresolved error=" + failure) + "\\n")
+    process.stderr.write("[spec-supervisor] " + failure + "\\n")
+    process.exitCode = 1
   } else if (content.startsWith("PROGRESS\\n") && ${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}) {
     const child = require("node:child_process").spawn("bun", [${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}, ${JSON.stringify(path.join(directory, "progress-phase"))}], { stdio: ["ignore", "pipe", "inherit"] })
     let previous = ""
@@ -530,6 +541,53 @@ test("runner deadline abort remains a failed Integrator after reload, not an SSH
   expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(launchesBefore + "launch\nlaunch\n")
   expect(writes).toEqual([])
 })
+
+for (const [scenario, reason] of [["azure", "rate_limit_exceeded: Try later"], ["empty", "OpenAI Responses stream error"]]) {
+  test(`approved Integrator stream failure after a read: ${scenario} runner output survives recovery without retry`, async ({ page }) => {
+    const name = `stream-${scenario}.md`
+    await page.goto(url)
+    await page.getByRole("textbox", { name: "New filename" }).fill(name)
+    await page.getByRole("button", { name: "Create file" }).click()
+    await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill(`STREAM-${scenario.toUpperCase()}\nRead the approved handoff.`)
+    await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+    page.once("dialog", dialog => dialog.accept())
+    await page.getByRole("button", { name: "Save & run" }).click()
+    const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+    await expect(approve).toBeEnabled()
+    const launches = path.join(directory, "launches")
+    const beforeApproval = await readFile(launches, "utf8")
+    const writes: string[] = []
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname
+      if (pathname.startsWith("/api/runs") && request.method() !== "GET") writes.push(pathname)
+    })
+    page.once("dialog", dialog => dialog.accept())
+    await approve.click()
+    const badge = page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")
+    const output = page.getByLabel("Run output", { exact: true })
+    const supervisorError = `[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: ${JSON.stringify({ type: "unknown", message: reason })}`
+    const guidance = page.getByRole("region", { name: "Integrator failure guidance" })
+    const expectedHint = scenario === "azure" ? "rate_limit_exceeded" : "without a provider error code"
+    await expect(badge).toHaveText("Integrator / failed (exit status: 1)")
+    await expect(output).toBeVisible()
+    await expect(output).toContainText(/Read completed: builder handoff\.[\s\S]*Integrator outcome=aborted/)
+    await expect(output).toContainText(supervisorError)
+    await expect(guidance).toContainText(expectedHint)
+    await expect(approve).toBeHidden()
+
+    await page.reload()
+    await page.getByRole("button", { name: "Load nohup output", exact: true }).click()
+    await expect(page.getByRole("status")).toHaveText(`Loaded ${name}.out`)
+    await expect(badge).toHaveText("Integrator / failed (exit status: 1)")
+    await expect(output).toContainText(supervisorError)
+    await expect(guidance).toContainText(expectedHint)
+    await expect(approve).toBeHidden()
+    // Leave the live worker and browser time for a scheduling tick after terminal recovery.
+    await page.waitForTimeout(2300)
+    expect(writes).toEqual([expect.stringMatching(/^\/api\/runs\/[^/]+\/approve$/)])
+    expect(await readFile(launches, "utf8")).toBe(beforeApproval + "launch\n")
+  })
+}
 
 test("adaptive browser run reaches a fresh Integrator through the real server worker without approve requests", async ({ page }) => {
   const writes: string[] = []

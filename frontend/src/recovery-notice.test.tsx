@@ -44,7 +44,7 @@ describe("runner deadline diagnostics", () => {
     `\`\`\`text\n${deadlineLog}\`\`\`\n`,
     `~~~text\n${deadlineLog}~~~\n`,
   ])("does not invent a runner deadline from unrelated or quoted output: %s", output => {
-    expect(renderToStaticMarkup(<RecoveryNotice output={{ ...deadlineOutput, output }} />)).toBe("")
+    expect(renderToStaticMarkup(<RecoveryNotice output={{ ...deadlineOutput, output }} />)).not.toContain("Runner deadline diagnostic")
   })
 
   it("does not override confirmed success or diagnose the wrong stage", () => {
@@ -55,6 +55,33 @@ describe("runner deadline diagnostics", () => {
   it("recognizes ANSI-colored runner output with CRLF", () => {
     const html = renderToStaticMarkup(<RecoveryNotice output={{ ...deadlineOutput, output: `\x1b[31m${deadlineLog.trimEnd()}\x1b[0m\r\n` }} />)
     expect(html).toContain("execution-deadline abort")
+  })
+})
+
+describe("Integrator failure guidance", () => {
+  const failed: Output = { ...deadlineOutput, output: '[runner ses_fixture] "Integrator outcome=aborted reportedTokens=6859 usage=unresolved error=Integrator (azure/gpt-6.2-sol) failed: {\\"type\\":\\"unknown\\",\\"message\\":\\"private provider detail\\"}"\n' }
+  it("uses confirmed status without repeating or classifying the provider payload", () => {
+    const html = renderToStaticMarkup(<RecoveryNotice output={failed} />)
+    expect(html).toContain("The Integrator failed. Exit status 1 does not identify the cause.")
+    expect(html).toContain("whether a model request failed")
+    expect(html).not.toContain("private provider detail")
+    expect(html).toBe(renderToStaticMarkup(<RecoveryNotice output={{ ...failed, output: "" }} />))
+  })
+
+  it("summarizes a recognized final error without copying request data or trusting earlier log lines", () => {
+    const log = '[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: {"type":"unknown","message":"context_length_exceeded: private prompt"}'
+    const notice = (output: string) => renderToStaticMarkup(<RecoveryNotice output={{ ...failed, output }} />)
+    expect(notice(log)).toContain("Reduce the request context")
+    expect(notice(log)).not.toContain("private prompt")
+    expect(notice(`${log}\nAnother error`)).not.toContain("Reduce the request context")
+  })
+
+  it.each<Partial<Output>>([
+    { stage: "builder" }, { stage: null }, { status: "completed" }, { status: "running" },
+    { status: "failed (exit status: 255)" }, { recoverable: true }, { transportUnavailable: true },
+    { output: deadlineLog },
+  ])("does not add model-request guidance for %j", change => {
+    expect(renderToStaticMarkup(<RecoveryNotice output={{ ...failed, ...change }} />)).not.toContain("Integrator failure guidance")
   })
 })
 

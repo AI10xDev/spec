@@ -1,7 +1,7 @@
 import type { Output } from "./tabs"
 import { highlightLog } from "./highlighting"
 
-type RecoveryOutput = Pick<Output, "status" | "recoverable"> & Partial<Pick<Output, "output" | "stage">>
+type RecoveryOutput = Pick<Output, "status" | "recoverable"> & Partial<Pick<Output, "output" | "stage" | "transportUnavailable">>
 
 // This is a log diagnostic only, never authoritative run status or permission to
 // retry. Match the runner's final summary, not arbitrary error prose or examples.
@@ -22,6 +22,25 @@ function deadlineRole(output: RecoveryOutput): string | null {
   return null
 }
 
+function integratorFailureHint(log: string) {
+  // Only summarize the last runner line. Never elevate free-form provider text
+  // (which can include request data) into the diagnostic or use it for retry.
+  const line = log.trimEnd().split("\n").pop() ?? ""
+  const prefix = "[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: "
+  if (line.startsWith(prefix) && line.length <= 8192) {
+    try {
+      const error = JSON.parse(line.slice(prefix.length))
+      if (typeof error?.message === "string") {
+        const code = error.message.split(":", 1)[0]
+        if (code === "rate_limit_exceeded") return "The run log reports a failed azure/gpt-6.2-sol request: rate_limit_exceeded. Check deployment quota and retry timing before considering another attempt."
+        if (code === "context_length_exceeded") return "The run log reports a failed azure/gpt-6.2-sol request: context_length_exceeded. Reduce the request context before another attempt."
+        if (error.message === "OpenAI Responses stream error") return "The run log reports that the azure/gpt-6.2-sol response stream failed without a provider error code or further detail. Check the Azure deployment diagnostics for this run."
+      }
+    } catch { /* Incomplete output is not a provider diagnosis. */ }
+  }
+  return "The Integrator failed. Exit status 1 does not identify the cause. Check the final runner summary in Output & logs to see whether a model request failed."
+}
+
 export function RecoveryNotice({ output }: { output: RecoveryOutput }) {
   const role = deadlineRole(output)
   return <>
@@ -31,6 +50,11 @@ export function RecoveryNotice({ output }: { output: RecoveryOutput }) {
       <p>Before any explicitly authorized new attempt, ask the execution-host owner to review <code>runTimeoutMs</code> in the trusted runtime <code>Agent.md</code>. Inspect partial edits and retained session claims first. Loading output does not retry execution or change that policy.</p>
       <p>Token usage is unresolved: the reported count is incomplete usage, not a token-limit error or a final billing total.</p>
     </section>}
+    {!role && output.stage === "integrator" && output.status === "failed (exit status: 1)" && output.recoverable === false && !output.transportUnavailable &&
+      <section className="hint" aria-label="Integrator failure guidance">
+        <p>{integratorFailureHint(output.output ?? "")}</p>
+        <p>Inspect any partial edits before starting another attempt. Loading nohup output reads the log without retrying the run.</p>
+      </section>}
     <SshRecoveryNotice output={output} />
   </>
 }
