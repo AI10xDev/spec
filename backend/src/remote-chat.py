@@ -246,7 +246,7 @@ def validate_document(config):
 
     Core rejects a whole document on schema failure, including failures in
     unrelated providers/models. Support simple root metadata, watcher/instruction
-    lists and model-only V2 agents. Reject complex root sections rather than
+    lists and model-only V1/V2 agents. Reject complex root sections rather than
     partially validating them. Unknown root fields remain ignored, as in core.
     This is intentionally stricter than core's union/excess-property decoding.
     """
@@ -341,6 +341,10 @@ def validate_document(config):
             "models": lambda v: record(v, legacy_model),
         })
 
+    def model_only_agents(value):
+        return record(value, lambda entry: type(entry) is dict and set(entry) <= {"model"}
+                      and fields(entry, {"model": string}))
+
     root = {
         "$schema": string, "shell": string, "model": string, "default_agent": string, "username": string,
         "autoupdate": lambda v: boolean(v) or v == "notify",
@@ -357,7 +361,7 @@ def validate_document(config):
             "snapshot": boolean, "autoshare": boolean, "small_model": string,
             "disabled_providers": strings, "enabled_providers": strings,
             "subagent_depth": lambda v: integer(v) and v >= 0,
-            "plugin": empty_list, "tools": lambda v: record(v, boolean),
+            "agent": model_only_agents, "plugin": empty_list, "tools": lambda v: record(v, boolean),
             "provider": lambda v: record(v, legacy_provider),
             "experimental": lambda v: fields(v, {
                 "policies": empty_list, "disable_paste_summary": boolean, "batch_tool": boolean,
@@ -365,15 +369,14 @@ def validate_document(config):
                 "mcp_timeout": positive,
             }),
         })
-        for name in ("server", "command", "skills", "reference", "mode", "agent", "layout", "permission", "attachment"):
+        for name in ("server", "command", "skills", "reference", "mode", "layout", "permission", "attachment"):
             root[name] = unsupported
     else:
         root.update({
             "snapshots": boolean, "skills": strings, "plugins": empty_list,
             "providers": lambda v: record(v, provider),
             "experimental": lambda v: fields(v, {"policies": empty_list}),
-            "agents": lambda v: record(v, lambda entry: type(entry) is dict and
-                                        set(entry) <= {"model"} and fields(entry, {"model": string})),
+            "agents": model_only_agents,
         })
         for name in ("permissions", "attachments", "commands"):
             root[name] = unsupported

@@ -342,7 +342,9 @@ class RemoteChatTest(unittest.TestCase):
                    {"tools": {"shell": "yes"}}, {"experimental": {"mcp_timeout": 0}},
                    {"experimental": {"batch_tool": 1}}, {"experimental": {"primary_tools": [False]}}]
         invalid.extend({name: {}} for name in
-                       ("server", "command", "skills", "reference", "mode", "agent", "layout", "permission", "attachment"))
+                       ("server", "command", "skills", "reference", "mode", "layout", "permission", "attachment"))
+        invalid.extend({"agent": value} for value in ([], {"build": None}, {"build": {"model": 123}},
+                                                       {"build": {"permission": {}}}))
         for metadata in invalid:
             with self.subTest(metadata=metadata):
                 config = {"provider": {"azure": {"options": {

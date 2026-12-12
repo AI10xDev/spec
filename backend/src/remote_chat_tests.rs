@@ -635,6 +635,14 @@ async fn remote_chat_real_probe_reads_isolated_v2_config_without_launching_runne
         "providers": {"azure": {"request": {"body": {"apiKey": "fixture-only-secret", "resourceName": "fixture-resource"}},
             "models": {"gpt-6-astra": {"api": {"id": "fixture-deployment"}}}}}
     }).to_string()).unwrap();
+    // A project default/build model selection must not disable the pinned chat route.
+    fs::write(
+        root.path().join("opencode.jsonc"),
+        r#"{
+        "model": "azure/gpt-6.2-astra", "agent": {"build": {"model": "azure/gpt-6.2-astra"}}
+    }"#,
+    )
+    .unwrap();
     state.remote = Some(remote);
     let config = response_json(request(state, "GET", "/api/config", Value::Null).await).await;
     assert_eq!(config["chat"], true);
