@@ -19,7 +19,7 @@ export type MaintenanceView = { session: MaintenanceSession | null; source: stri
 export function PerformanceButton({ buttonRef, open, disabled, onClick }: {
   buttonRef: Ref<HTMLButtonElement>; open: boolean; disabled: boolean; onClick: () => void
 }) {
-  return <button ref={buttonRef} type="button" className="primary" title="performance" aria-expanded={open} aria-controls="performance-placeholder" disabled={disabled} onClick={onClick}>Performance</button>
+  return <button ref={buttonRef} type="button" className="primary" title="Open or focus the Performance window" aria-expanded={open} aria-controls={open ? "performance-placeholder" : undefined} disabled={disabled} onClick={onClick}>Performance</button>
 }
 
 export function PerformancePlaceholder({ api, files = [], unsavedNames = [], focused = null, onClose }: {

@@ -1,4 +1,6 @@
 import "./retirement-guard"
+import { blockPerformancePopup } from "./inline-performance-fixture"
+import { escapePerformancePopup } from "./performance-popup-close"
 import { test, expect } from "@playwright/test"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdtemp, mkdir, writeFile, access, rm } from "node:fs/promises"
@@ -56,36 +58,66 @@ test.afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true })
 })
 
-for (const width of [320, 390, 1440]) {
-  test(`real backend binding, persisted switches and Stop at ${width}px without dispatch`, async ({ page }, info) => {
+for (const { width, inline } of [
+  ...[320, 390, 1440].map(width => ({ width, inline: false })),
+  { width: 320, inline: true },
+]) {
+  test(`real backend binding, persisted switches and Stop at ${width}px (${inline ? "inline fallback" : "detached"}) without dispatch`, async ({ page, context }, info) => {
+    if (inline) await blockPerformancePopup(page)
     const errors: string[] = []
     const forbidden: string[] = []
     page.on("pageerror", e => errors.push(e.message))
-    page.on("request", request => {
+    context.on("request", request => {
       const p = new URL(request.url()).pathname
-      if ((p.startsWith("/api/maintenance/") && !["GET", "PUT"].includes(request.method())) || p.startsWith("/api/performance") || p === "/api/projects/search") forbidden.push(p)
+      const method = request.method()
+      if ((p.startsWith("/api/maintenance/") && method !== "GET" && !(method === "PUT" && p === "/api/maintenance/sessions")) || p.startsWith("/api/performance") || p === "/api/projects/search") forbidden.push(`${method} ${p}`)
     })
     await page.setViewportSize({ width, height: 900 })
     await page.goto(url)
     await page.getByRole("tabpanel").getByRole("button", { name: /review.md/ }).click()
     const opener = page.getByRole("button", { name: "Performance", exact: true })
-    await opener.click()
-    const panel = page.getByRole("region", { name: "Performance", exact: true })
-    await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
-    await page.getByLabel("Spec to maintain", { exact: true }).selectOption("review.md")
-    await page.getByRole("button", { name: "Bind selected saved spec: review.md" }).click()
-    await expect(page.getByLabel("Bound maintenance spec")).toHaveText("review.md")
-    const bugs = page.getByRole("switch", { name: "Bug review", exact: true })
+    async function open() {
+      const pending = inline ? null : page.waitForEvent("popup")
+      await opener.click()
+      const popup = pending ? await pending : page
+      if (pending) {
+        popup.on("pageerror", e => errors.push(e.message))
+        await popup.setViewportSize({ width, height: 650 })
+      }
+      const panel = popup.getByRole("region", { name: "Performance", exact: true })
+      await expect(panel).toHaveCSS("background-color", "rgb(25, 25, 30)")
+      return { popup, panel, bugs: panel.getByRole("switch", { name: "Bug review", exact: true }) }
+    }
+    let { popup, panel, bugs } = await open()
+    await expect(panel.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
+    await panel.getByLabel("Spec to maintain", { exact: true }).selectOption("review.md")
+    await panel.getByRole("button", { name: "Bind selected saved spec: review.md" }).click()
+    await expect(panel.getByLabel("Bound maintenance spec")).toHaveText("review.md")
     await bugs.click()
     await expect(bugs).toBeChecked()
-    await page.getByRole("button", { name: "Close Performance" }).click()
-    await page.reload()
-    await opener.click()
+    async function close() {
+      const button = panel.getByRole("button", { name: "Close Performance" })
+      if (inline) {
+        await button.press("Escape")
+      } else {
+        await button.focus()
+        await escapePerformancePopup(popup, page)
+      }
+      await expect(opener).toBeFocused()
+      await expect(page.getByRole("region", { name: "Performance", exact: true })).toHaveCount(0)
+    }
+    await close()
+    await test.step("reload workspace and wait for saved files", async () => {
+      await page.reload()
+      await expect(page.getByRole("tabpanel").getByRole("button", { name: /review.md/ })).toBeVisible()
+    })
+    ;({ popup, panel, bugs } = await open())
+    await expect(panel.getByLabel("Bound maintenance spec")).toHaveText("review.md")
     await expect(bugs).toBeChecked()
     await expect(panel).toContainText("waiting")
-    await expect(page.getByLabel("Spec to maintain", { exact: true })).toHaveValue("")
-    await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
-    await page.screenshot({ path: info.outputPath(`performance-open-${width}.png`) })
+    await expect(panel.getByLabel("Spec to maintain", { exact: true })).toHaveValue("")
+    await expect(panel.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
+    await popup.screenshot({ path: info.outputPath(`performance-open-${width}.png`) })
     const geometry = await panel.evaluate(el => ({ scrollTop: el.scrollTop, height: el.clientHeight, scrollHeight: el.scrollHeight }))
     await info.attach("initial-panel-geometry", { body: JSON.stringify(geometry), contentType: "application/json" })
     expect(geometry.scrollTop).toBe(0)
@@ -95,12 +127,12 @@ for (const width of [320, 390, 1440]) {
       expect(box!.y).toBeGreaterThanOrEqual(bounds!.y)
       expect(box!.y + box!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height)
     }
-    await page.getByRole("button", { name: "Stop both reviews" }).click()
+    await panel.getByRole("button", { name: "Stop both reviews" }).click()
     await expect(bugs).not.toBeChecked()
     await expect(panel.locator('p[role="status"]').first()).toHaveText("off")
-    await expect(page.getByRole("switch", { name: "Performance review", exact: true })).not.toBeChecked()
-    await page.getByRole("button", { name: "Close Performance" }).press("Escape")
-    await expect(opener).toBeFocused()
+    await expect(panel.getByRole("switch", { name: "Performance review", exact: true })).not.toBeChecked()
+    expect(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await close()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     expect(errors).toEqual([])
     expect(forbidden).toEqual([])

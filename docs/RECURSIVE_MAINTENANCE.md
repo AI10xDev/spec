@@ -1,10 +1,16 @@
 # Recursive Performance — local batches, not live activation
 
-Performance captures the focused editor document **once at click time**. The in-app
-Recursive performance dialog shows its saved name/revision, configured execution
+Performance captures the focused editor document **once at click time** and opens a
+compact separate window. Click **Performance** again to focus it. If popups are blocked,
+use the same controls inline; **Show Performance here** or closing the browser window
+also returns the controls to the workspace without losing the current review. Keep the
+workspace open: it owns the connection and closes the popup on exit.
+
+The Recursive performance dialog shows the saved name/revision, configured execution
 source, scope, limits and commit-only disclosure. Changing tabs does not retarget it.
-Dirty/empty/missing saved text blocks drafting; close/reopen after saving to capture a
-new revision. Backend draft and approval checks reject stale saved revisions.
+Dirty/empty/missing saved text blocks drafting; after saving, use **Close Performance**
+and reopen to capture a new revision. Backend draft and approval checks reject stale
+saved revisions.
 
 Opening/closing only reads state; neither launches nor approves work. Existing legacy
 maintenance remains separately available. Its review switches cannot authorize or

@@ -1,4 +1,5 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect } from "@playwright/test"
 import type { Page } from "@playwright/test"
 import { spawn } from "node:child_process"
@@ -6,6 +7,8 @@ import type { ChildProcess } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
+
+useInlinePerformanceFixture()
 
 let server: ChildProcess
 let directory: string

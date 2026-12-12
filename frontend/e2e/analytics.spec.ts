@@ -118,7 +118,7 @@ test("Analytics is immediately left of Performance and its modal closes with Esc
   const button = page.getByRole("button", { name: "Analytics", exact: true })
   const performance = page.getByRole("button", { name: "Performance", exact: true })
   await expect(button).toHaveAttribute("title", "analytics")
-  await expect(performance).toHaveAttribute("title", "performance")
+  await expect(performance).toHaveAttribute("title", "Open or focus the Performance window")
   expect(await button.evaluate((element) => element.nextElementSibling?.textContent)).toBe("Performance")
   const left = (await button.boundingBox())!
   const right = (await performance.boundingBox())!

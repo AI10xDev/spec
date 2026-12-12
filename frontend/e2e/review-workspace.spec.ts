@@ -1,9 +1,12 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect, type Page, type Route } from "@playwright/test"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdtemp, mkdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "node:os"
+
+useInlinePerformanceFixture()
 
 let server: ChildProcess
 let directory: string

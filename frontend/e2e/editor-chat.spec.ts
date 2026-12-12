@@ -1,4 +1,5 @@
 import "./retirement-guard"
+import { blockPerformancePopup } from "./inline-performance-fixture"
 import { test, expect, type BrowserContext, type Page } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 
@@ -7,6 +8,8 @@ import { createServer, type ViteDevServer } from "vite"
 let server: ViteDevServer
 let url: string
 const name = "ux-probe.md"
+const otherName = "other-spec.md"
+const revision = "fixture-revision"
 
 test.beforeAll(async () => {
   server = await createServer({ server: { host: "127.0.0.1", port: 0 } })
@@ -15,17 +18,18 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await server?.close() })
 
-async function fixture(context: BrowserContext, page: Page, options: { execution?: boolean; chat?: boolean; completion?: boolean; logError?: boolean; empty?: boolean } = {}) {
+async function fixture(context: BrowserContext, page: Page, options: { execution?: boolean; chat?: boolean; completion?: boolean; logError?: boolean; empty?: boolean; twoSpecs?: boolean } = {}) {
   const state = { content: "  Build a tool", requests: [] as Record<string, unknown>[], logs: 0, fileWrites: 0, unexpected: [] as string[] }
   await context.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
     if (path === "/api/maintenance/sessions" && method === "GET") return route.fulfill({ json: { session: null, source: null, publication: "per_milestone_review", usage: null } })
     if (path === "/api/config") return route.fulfill({ json: { execution: options.execution ?? false, chat: options.chat ?? true, completion: options.completion ?? false, realtime: false, azureRealtime: false } })
-    if (path === "/api/files") return route.fulfill({ json: options.empty ? [] : [{ name, bytes: 14, modified: 1 }] })
+    if (path === "/api/files") return route.fulfill({ json: (options.empty ? [] : options.twoSpecs ? [name, otherName] : [name]).map(name => ({ name, bytes: 14, modified: 1 })) })
+    if (options.twoSpecs && path === `/api/files/${otherName}` && method === "GET") return route.fulfill({ json: { name: otherName, content: "Second saved spec", revision: "other-revision" } })
     if (path === `/api/files/${name}`) {
       if (method === "PUT") { state.fileWrites++; state.content = route.request().postDataJSON().content }
-      return route.fulfill({ json: { name, content: state.content, revision: "fixture-revision" } })
+      return route.fulfill({ json: { name, content: state.content, revision } })
     }
     if (path === `/api/files/${name}/run/log`) {
       state.logs++
@@ -33,7 +37,7 @@ async function fixture(context: BrowserContext, page: Page, options: { execution
         ? route.fulfill({ status: 503, json: { error: "Mock log unavailable" } })
         : route.fulfill({ json: null })
     }
-    if (path === `/api/files/${name}/run`) return route.fulfill({ json: null })
+    if (method === "GET" && (path === `/api/files/${name}/run` || (options.twoSpecs && path === `/api/files/${otherName}/run`))) return route.fulfill({ json: null })
     if (path === "/api/queued-builds") return route.fulfill({ json: [] })
     if (path === "/api/repository") return route.fulfill({ json: { connected: false, dirty: false, directory: null, model: "fixture" } })
     if (path === "/api/completions") return route.fulfill({ json: { suffix: " next" } })
@@ -305,6 +309,7 @@ for (const width of [1440, 320]) {
 }
 
 test("chat launches beside the Performance placeholder, reuses its popup and focuses the composer without side effects", async ({ page, context }) => {
+  await blockPerformancePopup(page)
   const state = await fixture(context, page, { execution: true })
   await page.getByRole("button", { name: "Performance", exact: true }).click()
   const chat = await openChat(page)
@@ -318,6 +323,65 @@ test("chat launches beside the Performance placeholder, reuses its popup and foc
   expect(state.requests).toHaveLength(0)
   expect(state.fileWrites).toBe(0)
   expect(state.unexpected).toEqual([])
+})
+
+test("detached Performance and session chat refocus independently without retargeting or mutations", async ({ page, context }) => {
+  const writes: string[] = []
+  context.on("request", request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith("/api/") && !["GET", "HEAD"].includes(request.method())) writes.push(`${request.method()} ${path}`)
+  })
+  const state = await fixture(context, page, { execution: true, twoSpecs: true })
+  const performanceButton = page.getByRole("button", { name: "Performance", exact: true })
+  const chatButton = page.getByRole("button", { name: "Open session chat", exact: true })
+  const opened = page.waitForEvent("popup")
+  await performanceButton.click()
+  const performance = await opened
+  const review = performance.getByRole("dialog", { name: "Recursive performance" })
+  await expect(review.getByRole("button", { name: "Cancel recursive batch" })).toBeVisible()
+  const captured = review.getByText(`Captured spec: ${name} · revision ${revision.slice(0, 12)}.`)
+  await expect(captured).toBeVisible()
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  await expect(chat.getByRole("heading", { name, exact: true })).toBeVisible()
+
+  // Chromium's headless window activation isn't observable as OS focus.
+  // Observe the real focus calls on each child and the chat's composer focus.
+  const trackFocus = (child: Page) => child.evaluateHandle(() => {
+    const original = window.focus.bind(window)
+    const observed = { calls: 0 }
+    window.focus = () => { observed.calls++; original() }
+    return observed
+  })
+  const performanceFocus = await trackFocus(performance)
+  const chatFocus = await trackFocus(chat)
+  await page.getByRole("tabpanel").getByRole("button", { name: otherName, exact: false }).click()
+  await expect(page.getByRole("textbox", { name: `Edit ${otherName}` })).toHaveValue("Second saved spec")
+  await performanceButton.click()
+  expect(await performanceFocus.jsonValue()).toEqual({ calls: 1 })
+  expect(await chatFocus.jsonValue()).toEqual({ calls: 0 })
+  await expect(captured).toBeVisible()
+
+  await page.getByRole("navigation", { name: "Editor tabs" }).getByRole("button", { name, exact: true }).click()
+  await chat.getByRole("link", { name: "Open workspace" }).focus()
+  await chatButton.click()
+  await expect(question).toBeFocused()
+  // Chat may also focus itself when handling the opener's focus message.
+  expect((await chatFocus.jsonValue()).calls).toBeGreaterThan(0)
+  expect(await performanceFocus.jsonValue()).toEqual({ calls: 1 })
+  expect(context.pages()).toEqual([page, performance, chat])
+
+  await chat.close()
+  await expect(captured).toBeVisible()
+  const replacementChat = await openChat(page)
+  const closed = performance.waitForEvent("close")
+  await performance.getByRole("button", { name: "Close Performance" }).click()
+  await closed
+  await expect(replacementChat.getByRole("heading", { name, exact: true })).toBeVisible()
+  expect(context.pages()).toEqual([page, replacementChat])
+  expect(state.logs).toBe(0)
+  expect(state.unexpected).toEqual([])
+  expect(writes).toEqual([])
 })
 
 test("outage and recovery segment history without changing last-answer evidence", async ({ page, context }) => {

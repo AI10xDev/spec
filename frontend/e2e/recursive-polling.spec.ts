@@ -1,7 +1,10 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect, type Page, type Route } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 import type { MaintenanceView } from "../src/performance-placeholder"
+
+useInlinePerformanceFixture()
 
 // Promoted from planning/recursive-polling.spec.ts. Synthetic state only:
 // providers are disabled and every API request is intercepted; no build runs.

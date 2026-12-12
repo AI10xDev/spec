@@ -1,6 +1,9 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
+
+useInlinePerformanceFixture()
 
 let server: ViteDevServer
 let url: string
@@ -94,7 +97,7 @@ for (const width of [320, 390, 1440]) {
       await button.click()
       await page.getByRole("button", { name: "Settings", exact: true }).click()
       await expect(button).toBeDisabled()
-      await expect(panel).toHaveCount(0)
+      await expect(panel).toBeHidden()
       // Reload exercises unmount; panel visibility is local, desired modes are server-owned.
       await page.reload()
       await expect(button).toBeEnabled()

@@ -1,7 +1,10 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 import type { Milestone } from "../src/maintenance-publication"
+
+useInlinePerformanceFixture()
 let server: ViteDevServer
 let url: string
 test.beforeAll(async () => { server = await createServer({ server: { host: "127.0.0.1", port: 0 } }); await server.listen(); url = server.resolvedUrls!.local[0] })

@@ -1,7 +1,10 @@
 import "./retirement-guard"
+import { useInlinePerformanceFixture } from "./inline-performance-fixture"
 import { test, expect, type Route } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 import type { MaintenanceView } from "../src/performance-placeholder"
+
+useInlinePerformanceFixture()
 
 let server: ViteDevServer
 let url: string
