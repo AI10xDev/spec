@@ -12,7 +12,7 @@ builds require a direct trusted runner, not the original `spec build` wrapper.
 | --- | --- |
 | Local computer | Linux, Bash, Git, Rust/Cargo 1.98 (tested), a native linker/toolchain, and Bun or Node.js 22.12+ with npm |
 | Browser | A current browser; Chromium is used for automated desktop/mobile-layout checks |
-| SSH execution host, optional | Linux, Git, Bash, OpenSSH access, `setsid`, `flock`, GNU coreutils including `stdbuf`, findutils, Python 3.7+, Bun, and the external staged OpenCode checkout with a rebuilt compatible engine, configured Astra and trusted host policy |
+| SSH execution host, optional | Linux, Git, Bash, OpenSSH access, `setsid`, `flock`, GNU coreutils including `stdbuf`, findutils, Python 3.7+, Bun, and the external staged OpenCode checkout with a rebuilt compatible engine, configured stage models and trusted host policy |
 
 Bun is recommended because `frontend/bun.lock` is the committed frontend lockfile.
 The npm fallback works but does not use it. The project has been tested with Rust
@@ -119,8 +119,8 @@ setup. Configured cloud features can send unsaved text/audio and incur costs whe
 used. Remote tools can change files; read the remote prerequisites below.
 The wizard's AI profile is not the remote staged model configuration. Staged
 builds reject a selected execution profile: use **Reset to environment** before
-building and configure required Astra on the execution host instead. Sol is
-optional read-only advisory. The wizard does not install or probe that runner.
+building and configure Astra 6.2 for Builder and Sol 6.2 for Integrator on the execution host.
+The optional read-only supervisor uses Astra 6.2. The wizard does not install or probe that runner.
 
 Existing setup directories are never overwritten. To make a different setup,
 choose a **new private directory outside the spec workspace, frontend source/assets,
@@ -261,8 +261,8 @@ aliases, but does not load interactive `.bashrc` or login profiles.
 
 ### Configure Models And Policy
 
-Configure **`azure/gpt-6-astra`** and its actual Azure deployment/access for the
-execution user in that OpenCode installation. It must be enabled and tool-capable;
+Configure **`azure/gpt-6.2-astra` for Builder** and **`azure/gpt-6.2-sol` for Integrator**
+with Azure deployment access for the execution user. Both must be enabled and tool-capable;
 there is no executing-model fallback. The runner preserves the host's provider
 configuration from `OPENCODE_CONFIG_DIR`, otherwise
 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`. Follow the installed checkout's
@@ -271,12 +271,20 @@ or trusted host environment, never task text or versioned docs. If provider
 configuration references environment variables, ensure the noninteractive runner
 receives them, not only an interactive login shell.
 
-`azure/gpt-6-sol` is optional read-only, nonblocking advisory. Its absence, errors,
-timeout or block/fix verdict cannot veto Astra execution. Clear any saved Spec
+The baseline runner revision installed above predates this role split. Use a runner
+that selects the executing model by stage, including on continuations, and uses
+`azure/gpt-6.2-astra` for the optional read-only supervisor. A runner that uses
+one model for both execution stages is insufficient. A project/default model
+setting does not override the runner's selections, and the `spec-workflow-v1`
+probe checks the workflow protocol, not the selected models. Already-running
+supervisors retain their previous model.
+
+The supervisor is advisory. Its absence, errors, timeout or block/fix verdict
+cannot veto either executing stage. Clear any saved Spec
 execution profile with **Settings > Reset to environment**: selected profiles
 are rejected for staged builds, even an Azure profile, rather than substituted
-for the required host Astra model. Resetting Spec settings does not configure
-remote Astra or revoke credentials.
+for either stage's required model. Resetting Spec settings does not configure
+remote models or revoke credentials.
 
 The host owner must also install/review the runtime `~/projects/Agent.md`, or set
 an absolute `SPEC_AGENT_POLICY` in trusted remote `~/.bash_aliases`. It must be
@@ -299,7 +307,7 @@ review an existing policy rather than replacing its external targets.
 Rules and CLI/account/region/infrastructure lists are advisory guidance, not an
 OS sandbox or model-mediated authorization. `reviewTimeoutMs` bounds optional
 advice; `runTimeoutMs` limits execution. Numeric `maxTokens` budgets the executing
-actor's reported tokens per sweep, excluding Sol; `null` disables that cap.
+actor's reported tokens per sweep, excluding the supervisor; `null` disables that cap.
 See [runtime policy](SUPERVISED_BUILDS.md#runtime-policy) and the external
 checkout's `script/spec-supervisor.md` for the complete contract and recovery rules.
 
@@ -386,12 +394,12 @@ Hugging Face model served through a loopback OpenAI-compatible API. This enables
 session chat and trailing completions and selects the profile for future agent
 workflows that support profiles, such as repository-save and prose optimization.
 It does not select the staged executing model: builds/approval/continuation reject
-selected profiles and require remote Astra. Saving settings validates their shape,
+selected profiles and require host-configured stage models. Saving settings validates their shape,
 not provider reachability or model tool capability. Voice has separate credentials.
 
 Settings does not install a local model runtime or download weights. A loopback
 URL refers to the Rust host for chat/completions and the execution host for
-supported profile-based workflows, not staged Astra builds. If those are different
+supported profile-based workflows, not staged builds. If those are different
 hosts, arrange a service on each as needed.
 
 Keys are stored privately on the server, not encrypted at rest. Remote execution
@@ -457,10 +465,10 @@ to bypass unresolved-run guards.
 | Autosave paused / stale revision | Preserve the draft using Download, reopen the disk version, and reconcile; repeated Save cannot resolve a stale revision. |
 | Missing/unsupported `SPEC_WORKFLOW_RUNNER` | Install the external OpenCode checkout, export its absolute executable `script/run-spec.sh` in trusted remote `~/.bash_aliases`, and check the exact `spec-workflow-v1` probe. A generic `spec` wrapper is not supported. |
 | `opencode-source: command not found` | Build the compatible engine on the execution host; set `SPEC_OPENCODE` to its executable or provide the runner's native compiled binary. A local install or interactive alias is insufficient. |
-| Selected execution profile rejected | Clear it with **Reset to environment** and configure `azure/gpt-6-astra` in the execution user's OpenCode configuration. Sol is optional. |
+| Selected execution profile rejected | Clear it with **Reset to environment** and configure `azure/gpt-6.2-astra` for Builder and `azure/gpt-6.2-sol` for Integrator on the execution host. |
 | Approval disabled/rejected after a save or queue | The saved spec must match the original snapshot and that Builder must have no pending saved-build queue entry. Resolve queued work and run a new Builder for changed requirements. |
 | Plan visible in logs but **Approve & implement** disabled | Read the blocker and Harness status beside the button. A log-only plan is not a validated **Builder report**. Use **Refresh approval status** to recover the associated run without rerunning it. A running Builder must finish its planning sweep, not wait interactively for approval. For a missing/invalid result, repair the external staged runner's publication of `result.json` before starting a new Builder; never manufacture a report from logs. See [durable reports](SUPERVISED_BUILDS.md#durable-reports). |
 | SSH exit 255 or missing run directory | Recover/check status before retrying. Missing logs are not proof of completion. See [recovery](../REFERENCE.md#sessions-and-cancellation). |
-| Model requests fail | For staged builds, check required remote Astra deployment/access and host provider configuration; for chat or separate profile-based workflows, check the selected profile. Neither saving settings nor the runner probe verifies provider connectivity. |
+| Model requests fail | For staged builds, check the executing stage's deployment/access and host provider configuration; for chat or separate profile-based workflows, check the selected profile. Neither saving settings nor the runner probe verifies provider connectivity. |
 
 For developer builds and automated checks, see [Validation](../REFERENCE.md#validation).

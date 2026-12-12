@@ -7,6 +7,8 @@ type Profile = { provider: Provider; model: string; endpoint: string; apiVersion
 type SettingsView = Profile & { hasApiKey: boolean; source: "environment" | "settings" | "none" }
 type Api = <T>(path: string, body?: unknown, method?: string) => Promise<T>
 
+const stagedRoles = "On the execution host, Builder uses Astra 6.2 and Integrator uses Sol 6.2. The optional read-only supervisor uses Astra 6.2."
+
 const providers: Record<Provider, { name: string; model: string; endpoint: string; apiVersion: string }> = {
   azure: { name: "Azure OpenAI", model: "", endpoint: "", apiVersion: "2024-10-21" },
   openai: { name: "Standalone OpenAI", model: "gpt-4.1-mini", endpoint: "https://api.openai.com/v1", apiVersion: "" },
@@ -80,7 +82,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
       setError("Enter an API key. A stored key can only be retained for the same provider and endpoint.")
       return
     }
-    if (reset && !window.confirm("Remove the saved AI profile? Chat and completions will use the server environment; repository-save and Performance will use execution host defaults. Staged builds reject saved profiles and require host-configured Astra, with optional Sol advisory supervision. Resetting removes the profile blocker but does not configure the host. Running sessions are unchanged.")) return
+    if (reset && !window.confirm(`Remove the saved AI profile? Chat and completions will use the server environment; repository-save and Performance will use execution host defaults. Staged builds reject saved profiles. ${stagedRoles} Resetting removes the profile blocker but does not configure the host. Running sessions are unchanged.`)) return
     submitting.current = true
     setBusy(true)
     try {
@@ -93,8 +95,8 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
         }, "PUT")
       receive(view)
       setNotice(reset
-        ? `Saved profile removed. ${view.source === "environment" ? "Server environment configuration is now active for chat and completions." : "No environment AI configuration is available for chat and completions."} Repository-save and Performance return to execution host defaults. Staged builds still require host-configured Astra, with optional Sol advisory supervision.`
-        : "Settings saved. Future chat, completion, repository-save and Performance requests will use this profile; running sessions are unchanged. Staged builds reject saved profiles. Reset to environment and configure Astra on the execution host; Sol advisory supervision is optional.")
+        ? `Saved profile removed. ${view.source === "environment" ? "Server environment configuration is now active for chat and completions." : "No environment AI configuration is available for chat and completions."} Repository-save and Performance return to execution host defaults. ${stagedRoles}`
+        : `Settings saved. Future chat, completion, repository-save and Performance requests will use this profile; running sessions are unchanged. Staged builds reject saved profiles. Reset to environment before building. ${stagedRoles}`)
       try { await onChanged() } catch {
         setError("Settings changed, but capability refresh failed. Return to the workspace and focus the window to retry.")
       }
@@ -110,7 +112,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
       <div className="settings-heading"><span className="eyebrow">WORKSPACE / CONFIGURATION</span><h1 id="settings-heading" ref={heading} tabIndex={-1}>AI settings</h1><p>Choose a profile for chat, completion, repository-save and Performance.</p></div>
       <p>One active saved profile is shared by this server. Saving replaces it for future profile-backed requests, not running sessions. Staged builder/integrator runs reject saved profiles, including Azure profiles. Realtime voice is configured separately.</p>
       <div className="settings-source">Active configuration: <strong>{!saved ? "Not loaded" : saved.source === "settings" ? "Saved settings" : saved.source === "environment" ? "Server environment" : "None"}</strong>{saved && <span>{providers[saved.provider].name} / {saved.hasApiKey ? "Key configured on server" : "No key configured"}</span>}</div>
-      {saved && <section aria-label="Staged build agents"><p>Staged builds require host-configured Astra for Builder and Integrator, with optional Sol advisory supervision.</p><p><strong>{saved.source === "settings" ? `Blocked by saved profile: ${providers[saved.provider].name} / ${saved.model}` : "No saved profile; host configuration is still required."}</strong> {saved.source === "settings" ? "Reset to environment before starting or continuing a staged build. This profile does not replace Astra or Sol." : "The chat environment shown above does not select or verify the staged build agents."}</p></section>}
+      {saved && <section aria-label="Staged build agents"><p>{stagedRoles}</p><p><strong>{saved.source === "settings" ? `Blocked by saved profile: ${providers[saved.provider].name} / ${saved.model}` : "No saved profile; host configuration is still required."}</strong> {saved.source === "settings" ? "Reset to environment before starting or continuing a staged build. This profile does not replace Astra or Sol." : "The chat environment shown above does not select or verify the staged build agents."}</p></section>}
       {loading && <p role="status">Loading settings...</p>}
       {error && <p role="alert" className="error">{error}</p>}
       {!loading && !saved && <button type="button" onClick={() => setAttempt((value) => value + 1)}>Retry loading settings</button>}
@@ -126,7 +128,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
             setRemoveKey(false)
             setError("")
             setNotice("")
-          }}>{Object.entries(providers).map(([value, provider]) => <option key={value} value={value}>{provider.name}</option>)}</select><small id="provider-help">Select and save a provider for chat, completion, repository-save and Performance. No saved provider, including Azure, can override staged build agents. Staged builds require resetting this profile and configuring Astra on the execution host; Sol advisory supervision is optional.</small></div>
+          }}>{Object.entries(providers).map(([value, provider]) => <option key={value} value={value}>{provider.name}</option>)}</select><small id="provider-help">Select and save a provider for chat, completion, repository-save and Performance. No saved provider, including Azure, can override staged build agents. Reset this profile before building. {stagedRoles}</small></div>
           {profile.provider === "openrouter" && <p>Enter your OpenRouter API key and full model ID (for example, openai/gpt-4.1-mini). Choose a model that supports tools for repository-save and Performance. Azure credentials are not required for this profile; it cannot be used for staged builds.</p>}
           {local && <div className="settings-local" id="local-model-help"><h2>Bring a running local server</h2><p>The Hugging Face model must already be served by a running OpenAI-compatible server on your local hardware, such as vLLM or llama.cpp. There is no automatic model download or server startup.</p><p>Use its served model ID and API base URL. A loopback endpoint (localhost or 127.0.0.1) refers to each execution host: the web server for chat and completions, and the remote execution host for repository-save and Performance, not your browser. The server must be reachable from each host that uses it. This profile cannot be used for staged builds.</p></div>}
           <div className="settings-field"><label htmlFor="ai-model">{profile.provider === "azure" ? "Deployment name" : "Model ID"}</label><input id="ai-model" value={profile.model} onChange={(event) => setProfile({ ...profile, model: event.target.value })} required pattern=".*\S.*" placeholder={profile.provider === "azure" ? "Your Azure deployment name" : local ? "Model ID served by your local server" : providers[profile.provider].model} aria-describedby="model-help" /><small id="model-help">{profile.provider === "azure" ? "Use the deployment name from your Azure resource, not the underlying model name." : "Defaults are examples. Choose a model available on your provider or server."}</small></div>
@@ -136,7 +138,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
           {local && retained && <p><label><input type="checkbox" checked={removeKey} onChange={(event) => { setRemoveKey(event.target.checked); setApiKey("") }} /> Remove configured API key on save</label></p>}
           <div className="settings-actions"><button className="primary" type="submit">{busy ? "Applying..." : "Save settings"}</button><button type="button" disabled={saved.source !== "settings"} onClick={() => void update(true)}>Reset to environment</button></div>
         </fieldset>
-        <p className="settings-footnote">Reset removes the saved profile: chat and completions return to the server environment, while repository-save and Performance return to execution host defaults. Staged builds reject all saved profiles and require host-configured Astra, with optional Sol advisory supervision. Resetting does not configure or verify those host agents. Saving does not test connectivity or download a model.</p>
+        <p className="settings-footnote">Reset removes the saved profile: chat and completions return to the server environment, while repository-save and Performance return to execution host defaults. Staged builds reject all saved profiles. {stagedRoles} Resetting does not configure or verify those host agents. Saving does not test connectivity or download a model.</p>
       </form>}
       <ExaSettings api={api} onBusy={setExaBusy} />
       <StorageSettings api={api} />

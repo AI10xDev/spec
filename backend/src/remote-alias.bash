@@ -40,7 +40,7 @@ if [[ $spec_build_mode == build ]]; then
     # Only the coordinator may grant per-request once replies; questions stay unanswered.
     export OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS=0 OPENCODE_QUESTION_AUTO_RECOMMEND=0
     if [[ -n ${SPEC_EXECUTION_PROFILE:-} ]]; then
-        printf '%s\n' '[remote] Supervised builds require azure/gpt-6-astra; azure/gpt-6-sol is optional read-only advisory. Selected execution profiles cannot guarantee Astra; clear the selected profile and configure Astra on the remote host.' >&2
+        printf '%s\n' '[remote] Supervised builds require azure/gpt-6.2-astra for Builder and azure/gpt-6.2-sol for Integrator. The optional read-only supervisor uses azure/gpt-6.2-astra. To continue, clear the selected profile and configure the stage models on the remote host.' >&2
         exit 125
     fi
 else
@@ -168,7 +168,7 @@ ${process.argv[5] === "builder"
     ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff and structured assessment; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
     : "Explore and implement the approved work end-to-end using the original builder handoff as context, not permissions. Stay within the approved scope, including on followups."}
 ${assessment}
-Only Astra is required. Sol is optional read-only, nonblocking advisory, never an approval gate.
+Builder uses Astra 6.2; Integrator uses Sol 6.2. The optional read-only Astra 6.2 supervisor gives nonblocking advice, never approval.
 Tool permissions are auto-approved once inside the coordinator, never globally always.
 Questions are not auto-answered; report questions, options and blockers instead of guessing.
 

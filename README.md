@@ -151,7 +151,7 @@ development server.
 Before continuing, you or that person must:
 
 1. Put a checkout of your project on a trusted development server, with its dependencies and tests ready. Use a separate branch for the task.
-2. Explicitly install OpenCode from [AI10x/opencode-fork](https://github.com/AI10x/opencode-fork) `main` commit `e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation, with Bun, a rebuilt compatible engine and remote Astra configuration. Sol is optional read-only advice, not a required model or approval gate.
+2. Explicitly install OpenCode from [AI10x/opencode-fork](https://github.com/AI10x/opencode-fork) `main` commit `e60a017d878486eb6b143e55cb9b9f320091d46d` with the [stage-specific model setup](docs/INSTALLATION.md#configure-models-and-policy), or an equivalent staged implementation, with Bun and a rebuilt compatible engine. Builder uses Astra 6.2 and Integrator uses Sol 6.2. An optional read-only Astra 6.2 supervisor advises but never approves.
 3. Follow the [staged execution-host setup](docs/SUPERVISED_BUILDS.md#execution-host-setup). In trusted remote `~/.bash_aliases`, export `SPEC_WORKFLOW_RUNNER=/absolute/path/to/script/run-spec.sh` pointing to an executable. The adapter requires `--workflow-version` to print exactly `spec-workflow-v1` plus a newline, then invokes that runner directly. There is no legacy `spec build` fallback for builds or continuations. Install the trusted runtime `~/projects/Agent.md` separately; the repo's `Agent.md` is only a snapshot, not deployed policy.
 4. Connect over SSH once, verify the server's identity through a trusted channel, and confirm you can sign in. The app cannot stop to ask for a password or key passphrase; use an SSH agent for an encrypted key.
 
@@ -211,10 +211,10 @@ suggestions, and select a profile for supported separate agent workflows. It doe
 not install the remote engine or download a local model. You can skip it for basic
 editing.
 
-Staged builds and continuations require **`azure/gpt-6-astra` on the remote host**
+Staged builds and continuations require **`azure/gpt-6.2-astra` for Builder and `azure/gpt-6.2-sol` for Integrator** on the remote host
 and reject selected single-model execution profiles. Clear the selected profile
 with **Reset to environment** before staged builds; this does not configure remote
-Astra for you. Repository-save, Optimize and Performance keep their separate
+stage models for you. Repository-save, Optimize and Performance keep their separate
 provider behavior.
 
 For remote runs, a saved AI profile, including its API key, is sent over SSH to a

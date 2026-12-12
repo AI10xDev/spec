@@ -240,7 +240,8 @@ async fn adaptive_real_backend_dispatch_is_fresh_exactly_once_and_restart_safe()
     .unwrap();
     assert!(instructions.contains("Questions are not auto-answered"));
     assert!(instructions.contains("not a sandbox or safety guarantee"));
-    assert!(instructions.contains("Only Astra is required"));
+    assert!(instructions.contains("Builder uses Astra 6.2; Integrator uses Sol 6.2"));
+    assert!(instructions.contains("optional read-only Astra 6.2 supervisor"));
 }
 #[tokio::test]
 async fn adaptive_manual_legacy_and_ineligible_assessments_do_not_dispatch() {

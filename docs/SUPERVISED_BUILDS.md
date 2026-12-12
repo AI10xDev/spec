@@ -20,7 +20,7 @@ the final validated report. The version-1 outer runner envelope is unchanged.
 The application adapter asks the Builder for exactly one standalone
 `SPEC_HANDOFF_ASSESSMENT_V1` / single-line JSON /
 `END_SPEC_HANDOFF_ASSESSMENT_V1` section outside code fences. Only that private
-validated final report is parsed, never a log tail, spec, memory report or Sol
+validated final report is parsed, never a log tail, spec, memory report or supervisor
 advice. The parser rejects extra/duplicate fields, duplicate or quoted/fenced
 markers, partial sections, unknown enums/versions, NUL, oversized evidence and
 run/snapshot mismatches. JSON is capped at 16 KiB; evidence lists at 32 strings
@@ -116,7 +116,7 @@ stage writes a separate private remote `result.json` with this envelope:
 ```
 
 Results use `builder` or `integrator`; handoffs must use `builder`. The report
-comes from the executing actor's final settled step, never Sol's advice. The
+comes from the executing actor's final settled step, never the supervisor's advice. The
 nonempty report is limited to 120 KiB UTF-8. The backend checks the envelope, stage,
 provenance, private storage and successful remote status before exposing it.
 The UI displays the report separately from the capped/truncated runtime log, so
@@ -147,14 +147,13 @@ the generic fallback. No eligibility requirement is relaxed.
 
 ## Models, Tools And Questions
 
-**GPT-Astra (`azure/gpt-6-astra`) is the required executing model in both stages**;
-there is no execution-model fallback. Clear the selected execution profile in
-Settings and configure Astra on the execution host. Selected single-model profiles
-are rejected for staged builds, not substituted for Astra.
+**Builder uses `azure/gpt-6.2-astra`; Integrator uses `azure/gpt-6.2-sol`.**
+There is no execution-model fallback. Configure both models on the execution host
+and clear any selected execution profile in Settings. Staged builds reject those profiles.
 
-GPT-Sol (`azure/gpt-6-sol`) is optional, read-only, nonblocking advisory. Missing
-Sol, setup/provider errors, timeouts, malformed advice and block/fix verdicts do
-not gate execution startup, tools or successful completion. Sol has only `read`
+The optional read-only supervisor uses `azure/gpt-6.2-astra`. Its absence,
+setup/provider errors, timeouts, malformed advice and block/fix verdicts do
+not gate execution startup, tools or successful completion. The supervisor has only `read`
 and its own session's `todowrite`; its interactive requests are rejected. It
 maintains a separate advisory checklist, excluded from execution progress. There
 is no model-mediated approval gate or forced review/fix loop. The detached Bash
@@ -184,7 +183,9 @@ from automatically answering a tool's runtime question.
 
 The host owner must explicitly install OpenCode from
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork), `main` commit
-`e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation.
+`e60a017d878486eb6b143e55cb9b9f320091d46d` with the
+[stage-specific models](INSTALLATION.md#configure-models-and-policy), or an equivalent
+staged implementation with the same role assignments.
 Install the checkout's runner and dependencies and rebuild its V2-capable engine;
 copying only `run-spec.sh` is insufficient. Bun is required by the runner. The
 engine is selected by `SPEC_OPENCODE`, otherwise the checkout's host-specific
@@ -242,7 +243,7 @@ Host-policy changes are a separate, explicit host-owner action.
 `maxFixes` remains parsed for existing host policies but does not trigger a forced
 repair loop. `runTimeoutMs` limits execution even though the outer Bash supervisor
 has no overall runtime limit. Numeric `maxTokens` is the **executing actor's
-per-sweep reported-token budget**, excluding Sol; `null` disables that cap. Both
+per-sweep reported-token budget**, excluding supervisor usage; `null` disables that cap. Both
 actors' usage is reported, and continuation gets a fresh budget. In-flight work,
 hidden retries and unreported usage can exceed reported thresholds; enforce hard
 billing caps at the provider.

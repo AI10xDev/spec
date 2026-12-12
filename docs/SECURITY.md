@@ -56,8 +56,8 @@ audit of a host-controlled executable. Interactive `.bashrc` and login profiles
 are not loaded. Repository-save retains its existing `spec build` path; Optimize
 and Performance remain separate and do not source the build alias file.
 
-Both stages require executing model `azure/gpt-6-astra`. Sol (`azure/gpt-6-sol`)
-is optional read-only advisory, with only read and own-session todo bookkeeping.
+Builder uses `azure/gpt-6.2-astra` and Integrator uses `azure/gpt-6.2-sol`.
+The optional Astra 6.2 supervisor has only read access and own-session todo bookkeeping.
 Its absence, errors, timeout or block/fix verdict never gates execution. There is
 no model-mediated approval gate or forced repair loop.
 
@@ -111,7 +111,7 @@ approval. Protect the token, host identity and engine/configuration accordingly.
 
 The separate private remote `result.json` must match the successful run's stage
 and provenance and pass envelope/file validation. Its report is bounded to
-120 KiB UTF-8 and comes from the executing actor, not Sol's advice. It is retrieved
+120 KiB UTF-8 and comes from the executing actor, not the supervisor's advice. It is retrieved
 separately from truncated logs and persisted with stage, original snapshot and
 approved handoff in local `.spec-output/` records. Missing/invalid results block
 staged success/approval; transport failure remains unresolved for recovery.
@@ -122,7 +122,7 @@ Validation checks structure/origin, not correctness or truth of the model's clai
 At most 16 unresolved builds are admitted at once, one per filename, including detached and recovered sessions. Optimization and repository saving additionally exclude conflicting execution across the repository. **Stop run** sends an explicit cancellation request and waits briefly for remote process-group cleanup confirmation. EOF, SSH disconnect, and normal server shutdown detach instead of cancelling. A separate-session supervisor ignores HUP; builds (including continuations), repository saves, and optimization have no overall supervisor runtime limit or UI attachment deadline. Normal process exit and explicit cancellation still end runs. Disconnects never fall back to local execution, but remote work may continue incurring costs indefinitely. Immediate termination cannot be guaranteed through a network outage. Children that create another group, a killed supervisor, disk failure, or host failure can escape ordinary build cleanup or leave stale snapshots. Closing the browser does not cancel execution.
 
 The inner staged runner still enforces host `runTimeoutMs` and numeric `maxTokens`
-for the executing actor's reported per-sweep usage, excluding Sol; `null` disables
+for the executing actor's reported per-sweep usage, excluding the supervisor; `null` disables
 the token cap. `reviewTimeoutMs` bounds optional advice, never an execution veto.
 Reported usage limits are not hard billing caps: in-flight work, hidden retries
 or unreported usage can exceed them. Use provider quotas for hard spending limits.

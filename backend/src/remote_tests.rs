@@ -562,9 +562,12 @@ print(os.environ['SPEC_EXECUTION_API_KEY'], flush=True)
             if mode == "build" || mode == "continue" {
                 assert_eq!(output.status.code(), Some(125), "{provider} {mode}: {text}");
                 assert!(
-                    text.contains("Supervised builds require azure/gpt-6-astra"),
+                    text.contains(
+                        "azure/gpt-6.2-astra for Builder and azure/gpt-6.2-sol for Integrator"
+                    ),
                     "{text}"
                 );
+                assert!(text.contains("optional read-only supervisor uses azure/gpt-6.2-astra"));
                 assert!(text.contains("clear the selected profile"), "{text}");
                 assert!(!root.path().join("launched").exists());
             } else {

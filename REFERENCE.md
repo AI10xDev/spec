@@ -214,11 +214,12 @@ or a remote frontend build. Optimization has additional requirements below.
 
 The host owner must explicitly install OpenCode from
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork), `main` commit
-`e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation,
+`e60a017d878486eb6b143e55cb9b9f320091d46d` with the
+[stage-specific model setup](docs/INSTALLATION.md#configure-models-and-policy), or an equivalent staged implementation,
 including its scripts/dependencies and a rebuilt compatible engine. Configure
-`azure/gpt-6-astra` remotely; it is required in both stages. `azure/gpt-6-sol` is
-optional read-only advisory and never gates startup, tools or completion. Clear
-selected execution profiles; staged builds reject them rather than replace Astra.
+`azure/gpt-6.2-astra` for Builder and `azure/gpt-6.2-sol` for Integrator remotely.
+The optional read-only Astra 6.2 supervisor never gates startup, tools or completion. Clear
+selected execution profiles; staged builds reject them rather than replace either stage model.
 
 Builds, approval and continuation explicitly source trusted remote
 **`~/.bash_aliases`** in noninteractive Bash. Configure this there, outside any
@@ -261,7 +262,7 @@ the current V2 core.
 rejects them with guidance to report the question, options and blocker for user
 feedback. Rejection is not approval; there is no live browser runtime-answer
 channel. A user-clicked recommended-choice continuation is a separate, explicit
-same-stage follow-up. Sol may only read and update its own todos; its requests,
+same-stage follow-up. The supervisor may only read and update its own todos; its requests,
 errors, missing model, timeouts and block/fix advice never veto execution.
 
 The trusted runtime policy is `~/projects/Agent.md` or an absolute
@@ -272,7 +273,7 @@ and allowlist descriptions do not change current semantics: policy rules and
 CLI/account/region/infrastructure lists are advisory, not a shell allowlist, IAM
 or sandbox. `reviewTimeoutMs` bounds optional advice; `maxFixes` is parsed without
 a forced repair loop. Numeric `maxTokens` limits the executing actor's reported
-tokens per sweep, excluding Sol; `null` disables that cap. `runTimeoutMs` remains
+tokens per sweep, excluding the supervisor; `null` disables that cap. `runTimeoutMs` remains
 an execution deadline. Use provider quotas and OS/IAM isolation for hard limits.
 See [runtime policy](docs/SUPERVISED_BUILDS.md#runtime-policy).
 
@@ -497,9 +498,9 @@ Each command runs under a Linux subreaper that cleans up detached descendants be
 Open **Settings** in the workspace header to select the AI model for session chat,
 trailing completions, and supported separate workflows such as repository saves
 and model-guided optimization. Staged builds, approval and continuations reject
-selected execution profiles and require remote `azure/gpt-6-astra`; optional Sol
-advice does not replace it. Clear the profile with **Reset to environment** and
-configure Astra on the execution host. One active profile is shared by everyone
+selected execution profiles. Clear the profile with **Reset to environment** and
+configure Astra 6.2 for Builder and Sol 6.2 for Integrator on the execution host.
+The optional read-only supervisor uses Astra 6.2. One active profile is shared by everyone
 using this server. Saving replaces that profile, persists across server restarts,
 and takes effect without restarting. Already-running requests and builds retain
 their admitted configuration. Voice settings remain independent.
@@ -516,16 +517,16 @@ their admitted configuration. Voice settings remain independent.
 OpenRouter API key and full model ID (including the publisher prefix, for example
 `openai/gpt-4.1-mini`), keep `https://openrouter.ai/api/v1` as the API base URL,
 and choose **Save settings**. A saved profile does not select the staged executing
-model: staged builds reject it rather than replacing Astra. The provider selector
-controls chat and supported profile-based workflows, not the staged runner's fixed
-model. **Reset to environment** is not an Azure opt-out; it clears the profile and
-staged builds still require remote Azure Astra configuration.
+model: staged builds reject it rather than replacing either stage model. The provider selector
+controls chat and supported profile-based workflows, not the staged runner's models.
+**Reset to environment** is not an Azure opt-out; it clears the profile and
+staged builds still require remote Azure configuration for both models.
 
 Model defaults are examples, not availability guarantees. Cloud endpoints require
 HTTPS. Saving validates configuration, not credentials, connectivity, model
 availability, or tool support. Profile-based agent workflows need a tool-capable
 model and a remote launcher that honors the supplied OpenCode configuration;
-staged builds instead need the required Astra configuration and runner contract.
+staged builds instead need the required stage models and runner contract.
 Remote runs with a saved profile also require Python 3 on the execution host.
 
 **Local inference:** obtain a compatible Hugging Face model and serve it on your
@@ -533,7 +534,7 @@ own hardware using an OpenAI-compatible runtime such as vLLM or llama.cpp. Setti
 does not download weights, start that runtime, or allocate hardware. The URL must
 use `localhost` or a loopback IP. It refers to the Rust server host for chat and
 completions, and the SSH execution host for supported profile-based workflows such
-as optimization, not the browser. It cannot replace Astra in staged builds.
+as optimization, not the browser. It cannot replace either staged build model.
 If those hosts differ, provide a reachable local service on each host. Hardware,
 model licensing/access, and inference-runtime installation remain your responsibility.
 
@@ -556,8 +557,8 @@ The staged adapter rejects a selected profile rather than using it for model wor
 **Reset to environment** removes the active saved profile. Chat then uses remote
 Astra when SSH builds are enabled, otherwise the local provider resolution below.
 Completions still use local OpenCode or Azure environment configuration; staged builds use
-required remote Astra and other workflows return to their separate remote defaults.
-Reset does not install or configure remote Astra, or unify those
+their required remote stage models and other workflows return to their separate remote defaults.
+Reset does not install or configure those models, or unify those
 independent host configurations or revoke provider credentials. A valid saved
 profile takes precedence over invalid text environment configuration at startup;
 without a saved profile, partial/invalid text configuration still fails startup.
@@ -608,7 +609,7 @@ Accepting a part waits for your next edit before requesting another suggestion, 
 
 Click **Open session chat** near the output controls to open a separate browser window (allow popups for this site). No session ID is required. Chat provider precedence is **saved workspace Settings > remote build-host Astra when SSH builds are enabled > local provider resolution when SSH builds are disabled**. A saved profile remains an explicit override, but it also blocks staged builds; saving Settings is not a harmless fix for remote provider setup. Click **Ask** or press **Enter** to send; **Shift+Enter** inserts a new line.
 
-With SSH builds enabled and no saved profile, chat uses a dedicated, tool-free SSH helper to call the execution host's Azure provider. Like staged builds, it selects fixed `azure/gpt-6-astra` and its configured API model/deployment alias, never optional Sol, the default agent/model, or a recent model-picker entry. Local AI setup is not needed. The helper uses the build host's trusted aliases and engine selection, and reads literal JSONC using the staged runtime's nested V2 `providers.azure.api`/`request` and model `api.id` schema (plus supported V1 migration). It selects the native Azure API-key credential from the same engine database, then the provider's configured environment methods, then supported request/API keys. Legacy `auth.json` and `OPENCODE_AUTH_CONTENT` are not substitutes for the staged runtime's connection. Remote provider keys stay on the execution host; they are never copied to the local server/browser or persisted into workspace Settings.
+With SSH builds enabled and no saved profile, chat uses a dedicated, tool-free SSH helper to call the execution host's Azure provider. Chat remains pinned to `azure/gpt-6-astra` and uses its configured API model/deployment alias, independently of the staged build models, the default agent/model, or a recent model-picker entry. Local AI setup is not needed. The helper uses the build host's trusted aliases and engine selection, and reads literal JSONC using the staged runtime's nested V2 `providers.azure.api`/`request` and model `api.id` schema (plus supported V1 migration). It selects the native Azure API-key credential from the same engine database, then the provider's configured environment methods, then supported request/API keys. Legacy `auth.json` and `OPENCODE_AUTH_CONTENT` are not substitutes for the staged runtime's connection. Remote provider keys stay on the execution host; they are never copied to the local server/browser or persisted into workspace Settings.
 
 The helper discovers the engine's database path automatically with a private, bounded `db path` command when the build environment has no database override. That command may initialize the engine's database; the helper's credential lookup itself is read-only and never queries session history. No agent, build, or inference is launched by discovery. Remote chat currently supports direct Azure HTTPS Responses, with no redirects or ambient proxies. OAuth, custom SDKs/gateways, plugins, custom headers, unsupported routing, and nonempty policy lists fail closed rather than bypassing runtime restrictions. It does not expand arbitrary environment/file placeholders in V2 JSONC. Configure provider values using the staged runtime's supported connection/settings, not a separate chat profile.
 
