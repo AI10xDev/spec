@@ -42,8 +42,29 @@ export function prepareSol(bodyText: string, body: unknown, outputLimit: number 
   const output = fields[key] ?? outputLimit ?? 16384
   // Include the output field's wire cost even when the original used a model default.
   const encode = (limit: number) => JSON.stringify({ ...fields, [key]: limit })
-  const available = tpm - Math.ceil(Buffer.byteLength(encode(output)) / 3)
-  if (!Number.isSafeInteger(output) || !Number.isSafeInteger(available) || available < Math.min(output, 1024))
+  let bytes = Buffer.byteLength(encode(output))
+  const minimum = Math.min(output, 1024)
+  if (Number.isSafeInteger(output) && output > 0 && bytes > (tpm - minimum) * 3) {
+    // Only retire outputs already followed by another model turn. Keep the
+    // latest results, tool call IDs and all non-tool context on the wire.
+    const items = fields.messages ?? fields.input
+    if (Array.isArray(items)) {
+      let boundary = items.length - 1
+      while (boundary >= 0 && items[boundary]?.role !== "assistant" && items[boundary]?.type !== "function_call") boundary--
+      const omitted = "[Earlier tool output omitted to fit Sol token budget.]"
+      for (let i = 0; i < boundary && bytes > (tpm - minimum) * 3; i++) {
+        const item = items[i]
+        const field = item?.role === "tool" ? "content" : item?.type === "function_call_output" ? "output" : undefined
+        if (!field || typeof item[field] !== "string") continue
+        const saved = Buffer.byteLength(JSON.stringify(item[field])) - Buffer.byteLength(JSON.stringify(omitted))
+        if (saved <= 0) continue
+        item[field] = omitted
+        bytes -= saved
+      }
+    }
+  }
+  const available = tpm - Math.ceil(bytes / 3)
+  if (!Number.isSafeInteger(output) || !Number.isSafeInteger(available) || available < minimum)
     return { bodyText, tokens } // The pacer will reject it without spending budget.
   const limit = Math.min(output, available)
   bodyText = encode(limit)
