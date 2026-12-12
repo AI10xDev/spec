@@ -1,0 +1,49 @@
+name: Web and browser tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - run: bun install --frozen-lockfile
+      - name: Lint TypeScript, JavaScript and CSS
+        run: |
+          bun run lint
+          bun run lint:session
+      - name: Typecheck and build the frontend
+        run: bun run build
+      - run: bun run test:unit
+      - name: Test session runner
+        working-directory: .
+        run: bun test ./session/test
+      - name: Build the backend used by Playwright
+        working-directory: backend
+        run: cargo +stable build --locked
+      - run: bun run playwright install --with-deps chromium
+      - name: Run Playwright
+        run: bun run test:e2e --reporter=list,html --trace=retain-on-failure
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+      - name: Upload browser failure report
+        if: failure() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7

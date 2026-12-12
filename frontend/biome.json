@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,css}", "!!**/dist", "!!**/test-results", "!!**/playwright-report"]
+  },
+  "linter": {
+    "rules": {
+      "preset": "none",
+      "correctness": {
+        "noInvalidUseBeforeDeclaration": "error",
+        "noUnreachable": "error",
+        "noUnsafeFinally": "error",
+        "useIsNan": "error"
+      },
+      "suspicious": {
+        "noDuplicateJsxProps": "error",
+        "noDuplicateCase": "error",
+        "noDuplicateClassMembers": "error",
+        "noDuplicateObjectKeys": "error",
+        "noDuplicateProperties": "error",
+        "noDuplicateSelectorsKeyframeBlock": "error",
+        "noFallthroughSwitchClause": "error",
+        "noUnknownAtRules": "error"
+      }
+    }
+  }
+}

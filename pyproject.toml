@@ -1,0 +1,21 @@
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["archive"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/src/remote-chat.py" = ["E731"]  # Named predicates in the schema validator.
+"scripts/setup.py" = ["E402"]  # Disable bytecode writes before importing local modules.
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+exclude = ["^archive/"]
+
+[[tool.mypy.overrides]]
+module = "pyarrow.*"  # Optional parquet reader; not needed by the script checks.
+ignore_missing_imports = true
+
+[tool.mypy-baseline]
+baseline_path = ".github/mypy-baseline.txt"
+sort_baseline = true
+ignore_categories = ["note"]

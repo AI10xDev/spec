@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "lint": "biome lint .",
+    "lint:session": "biome lint --config-path=biome.json ../session",
     "typecheck": "tsc --noEmit",
     "build": "bun typecheck && vite build",
     "test": "node test-output.mjs",
@@ -19,6 +21,7 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/node": "^22.0.0",
