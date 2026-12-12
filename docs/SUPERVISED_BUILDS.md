@@ -248,6 +248,27 @@ actors' usage is reported, and continuation gets a fresh budget. In-flight work,
 hidden retries and unreported usage can exceed reported thresholds; enforce hard
 billing caps at the provider.
 
+### Checking an Azure token rate limit
+
+If the Integrator stream reports `rate_limit_exceeded`, check the deployment
+used by its configured `api.id` (normally `gpt-6.2-sol`), not the Builder’s
+deployment. An Azure deployment can be healthy but have too little assigned
+capacity even when the subscription has unused regional quota. These read-only
+checks show the deployment’s effective limits and the region’s quota by SKU:
+
+```sh
+az cognitiveservices account deployment show --subscription "$SUBSCRIPTION" \
+  -g "$RESOURCE_GROUP" -n "$ACCOUNT" --deployment-name "$DEPLOYMENT" \
+  --query '{state:properties.provisioningState,sku:sku,limits:properties.rateLimits}'
+az cognitiveservices usage list --subscription "$SUBSCRIPTION" -l "$REGION" \
+  --query "[?contains(name.value, 'gpt-6.2-sol')].{quota:name.value,used:currentValue,limit:limit}" -o table
+```
+
+If the deployment owner increases capacity, allow time for the data plane to
+pick up the change. Verify with a small, tool-free streaming request to the same
+deployment: look for output text and `response.completed`, not just HTTP 200 or
+provisioning state `Succeeded`. This check does not require replaying the build.
+
 ### Diagnosing a runner deadline abort
 
 A final runner summary such as
