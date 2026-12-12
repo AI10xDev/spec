@@ -1,5 +1,5 @@
 import type { Output } from "./tabs"
-import { highlightLog } from "./highlighting"
+import { normalizeTerminal } from "./terminal"
 
 type RecoveryOutput = Pick<Output, "status" | "recoverable"> & Partial<Pick<Output, "output" | "stage" | "transportUnavailable">>
 
@@ -8,7 +8,7 @@ type RecoveryOutput = Pick<Output, "status" | "recoverable"> & Partial<Pick<Outp
 function deadlineRole(output: RecoveryOutput): string | null {
   if (!output.output?.includes("Run deadline exceeded") || (output.status === "completed" && !output.recoverable)) return null
   let fence = ""
-  for (const raw of highlightLog(output.output).map(token => token.text).join("").split("\n")) {
+  for (const raw of normalizeTerminal(output.output).split("\n")) {
     const line = raw.replace(/\r$/, "")
     const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (fence) {
@@ -25,7 +25,8 @@ function deadlineRole(output: RecoveryOutput): string | null {
 function integratorFailureHint(log: string) {
   // Only summarize the last runner line. Never elevate free-form provider text
   // (which can include request data) into the diagnostic or use it for retry.
-  const line = log.trimEnd().split("\n").pop() ?? ""
+  const visible = normalizeTerminal(log).trimEnd()
+  const line = visible.slice(visible.lastIndexOf("\n") + 1)
   const prefix = "[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: "
   if (line.startsWith(prefix) && line.length <= 8192) {
     try {

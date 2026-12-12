@@ -75,10 +75,12 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
     const handoff = JSON.parse(fs.readFileSync(process.env.SPEC_BUILD_HANDOFF_FILE, "utf8"))
     process.stdout.write("\\n[Integrator " + session + "]\\nRead completed: " + handoff.stage + " handoff.\\n")
     // Messages after normalization of {error:{code,message}} and a detail-free error event, respectively.
-    const message = content.startsWith("STREAM-AZURE\\n") ? "rate_limit_exceeded: Try later" : "OpenAI Responses stream error"
+    const contextLimit = content.startsWith("STREAM-CONTEXT\\n")
+    const message = contextLimit ? "context_length_exceeded: Prompt too long" : content.startsWith("STREAM-AZURE\\n") ? "rate_limit_exceeded: Try later" : "OpenAI Responses stream error"
     const failure = "Integrator (azure/gpt-6.2-sol) failed: " + JSON.stringify({ type: "unknown", message })
     process.stdout.write("\\n[runner " + session + "] " + JSON.stringify("Integrator outcome=aborted reportedTokens=128 usage=unresolved error=" + failure) + "\\n")
-    process.stderr.write("[spec-supervisor] " + failure + "\\n")
+    const summary = "[spec-supervisor] " + failure
+    process.stderr.write(contextLimit ? "\\x1b[31m" + summary + "\\x1b[0m\\r\\n" : summary + "\\n")
     process.exitCode = 1
   } else if (content.startsWith("PROGRESS\\n") && ${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}) {
     const child = require("node:child_process").spawn("bun", [${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}, ${JSON.stringify(path.join(directory, "progress-phase"))}], { stdio: ["ignore", "pipe", "inherit"] })
@@ -542,7 +544,11 @@ test("runner deadline abort remains a failed Integrator after reload, not an SSH
   expect(writes).toEqual([])
 })
 
-for (const [scenario, reason] of [["azure", "rate_limit_exceeded: Try later"], ["empty", "OpenAI Responses stream error"]]) {
+for (const [scenario, reason, expectedHint] of [
+  ["azure", "rate_limit_exceeded: Try later", "rate_limit_exceeded"],
+  ["empty", "OpenAI Responses stream error", "without a provider error code"],
+  ["context", "context_length_exceeded: Prompt too long", "Reduce the request context"],
+]) {
   test(`approved Integrator stream failure after a read: ${scenario} runner output survives recovery without retry`, async ({ page }) => {
     const name = `stream-${scenario}.md`
     await page.goto(url)
@@ -567,7 +573,6 @@ for (const [scenario, reason] of [["azure", "rate_limit_exceeded: Try later"], [
     const output = page.getByLabel("Run output", { exact: true })
     const supervisorError = `[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: ${JSON.stringify({ type: "unknown", message: reason })}`
     const guidance = page.getByRole("region", { name: "Integrator failure guidance" })
-    const expectedHint = scenario === "azure" ? "rate_limit_exceeded" : "without a provider error code"
     await expect(badge).toHaveText("Integrator / failed (exit status: 1)")
     await expect(output).toBeVisible()
     await expect(output).toContainText(/Read completed: builder handoff\.[\s\S]*Integrator outcome=aborted/)
@@ -586,6 +591,23 @@ for (const [scenario, reason] of [["azure", "rate_limit_exceeded: Try later"], [
     await page.waitForTimeout(2300)
     expect(writes).toEqual([expect.stringMatching(/^\/api\/runs\/[^/]+\/approve$/)])
     expect(await readFile(launches, "utf8")).toBe(beforeApproval + "launch\n")
+    if (scenario === "context") {
+      const revision = "Check one greeting."
+      await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill(revision)
+      await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+      page.once("dialog", dialog => dialog.accept())
+      await page.getByRole("button", { name: "Save & run" }).click()
+      await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(revision)
+      await expect(approve).toBeEnabled()
+      page.once("dialog", dialog => dialog.accept())
+      await approve.click()
+      await expect(badge).toHaveText("Integrator / completed")
+      await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toContainText(revision)
+      await expect(guidance).toBeHidden()
+      expect(writes).toEqual([expect.stringMatching(/\/approve$/), "/api/runs", expect.stringMatching(/\/approve$/)])
+      expect(writes[2]).not.toBe(writes[0])
+      expect(await readFile(launches, "utf8")).toBe(beforeApproval + "launch\nlaunch\nlaunch\n")
+    }
   })
 }
 
