@@ -25,6 +25,19 @@ This checks the launcher without contacting a provider; it does not validate the
 engine or model deployments. Spec does not upload or install this code during a
 build. No engine binary, policy, provider configuration or credentials are included.
 
+## Sol request pacing
+
+Pacing must run in the engine, not in the launcher: one prompt can make several provider calls and the native HTTP executor owns retries. To install on another host, run these commands from the compatible OpenCode **source checkout**, before building the engine. Set `SPEC_SESSION` to the absolute path of this `session` directory:
+
+```sh
+git apply --check "$SPEC_SESSION/engine/sol-pacing.patch"
+git apply "$SPEC_SESSION/engine/sol-pacing.patch"
+install -m 644 "$SPEC_SESSION/engine/sol-pacing.ts" packages/llm/src/route/sol-pacing.ts
+bun run packages/opencode/script/build.ts --single --skip-embed-web-ui
+```
+
+The patch targets the runner engine based on `90de51bf35`. Select the rebuilt binary with `SPEC_OPENCODE` or the launcher's bundled binary path. Updating the Spec web app or exporting limits alone does not patch an existing binary. Only new engine processes load the change. See [limits and tuning](../docs/SUPERVISED_BUILDS.md#checking-an-azure-token-rate-limit).
+
 ## Source and tests
 
 The three files under `script/` are from the execution host's OpenCode working

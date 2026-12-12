@@ -1,0 +1,64 @@
+diff --git a/packages/core/src/session/runner/model.ts b/packages/core/src/session/runner/model.ts
+--- a/packages/core/src/session/runner/model.ts
++++ b/packages/core/src/session/runner/model.ts
+@@ -168,3 +168,5 @@
+           .with({
+-            id: chat ? "azure-openai-chat" : "azure-openai-responses",
++            id: process.env.SPEC_BUILD_SUPERVISED === "1" && resolved.providerID === "azure" && resolved.id === "gpt-6.2-sol"
++              ? "spec-paced-azure-sol"
++              : chat ? "azure-openai-chat" : "azure-openai-responses",
+             auth:
+diff --git a/packages/llm/src/route/transport/http.ts b/packages/llm/src/route/transport/http.ts
+--- a/packages/llm/src/route/transport/http.ts
++++ b/packages/llm/src/route/transport/http.ts
+@@ -4,2 +4,3 @@
+ import { render as renderEndpoint } from "../endpoint"
++import { estimateSol } from "../sol-pacing"
+ import { Framing, type Framing as FramingDef } from "../framing"
+@@ -20,2 +21,3 @@
+   readonly request: HttpClientRequest.HttpClientRequest
++  readonly solTokens?: number | undefined
+   readonly framing: FramingDef<Frame>
+@@ -126,2 +128,5 @@
+         request: ProviderShared.jsonPost({ url: parts.url, body: parts.bodyText, headers: parts.headers }),
++        solTokens: prepareInput.request.model.route.id === "spec-paced-azure-sol"
++          ? estimateSol(parts.bodyText, parts.jsonBody, prepareInput.request.model.route.defaults.limits?.output)
++          : undefined,
+         framing: input.framing,
+@@ -132,3 +137,3 @@
+       runtime.http
+-        .execute(prepared.request)
++        .execute(prepared.request, prepared.solTokens)
+         .pipe(
+diff --git a/packages/llm/src/route/executor.ts b/packages/llm/src/route/executor.ts
+--- a/packages/llm/src/route/executor.ts
++++ b/packages/llm/src/route/executor.ts
+@@ -25,2 +25,3 @@
+ import { isContextOverflow } from "../provider-error"
++import { reserveSol } from "./sol-pacing"
+
+@@ -29,2 +30,3 @@
+     request: HttpClientRequest.HttpClientRequest,
++    solTokens?: number,
+   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, LLMError>
+@@ -407,3 +409,14 @@
+-    const executeOnce = (request: HttpClientRequest.HttpClientRequest) =>
++    const executeOnce = (request: HttpClientRequest.HttpClientRequest, solTokens?: number) =>
+       Effect.gen(function* () {
++        if (solTokens !== undefined) {
++          while (true) {
++            const wait = yield* Effect.try({
++              try: () => reserveSol(solTokens),
++              catch: (error) => new LLMError({ module: "RequestExecutor", method: "execute",
++                reason: new InvalidRequestReason({ message: String(error) }) }),
++            })
++            if (!wait) break
++            yield* Effect.sleep(wait)
++          }
++        }
+         const redactedNames = yield* Headers.CurrentRedactedNames
+@@ -414,3 +427,3 @@
+     return Service.of({
+-      execute: (request) => retryStatusFailures(executeOnce(request)),
++      execute: (request, solTokens) => retryStatusFailures(executeOnce(request, solTokens)),
+     })
