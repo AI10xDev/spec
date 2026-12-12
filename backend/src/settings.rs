@@ -68,7 +68,7 @@ pub struct Store {
     file: PrivateFile,
     active: Mutex<Active>,
     environment: Option<Profile>,
-    slots: Arc<Semaphore>,
+    pub(crate) slots: Arc<Semaphore>,
 }
 
 impl Store {

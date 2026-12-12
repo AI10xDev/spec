@@ -42,11 +42,15 @@ def atomic(path, value, create=False):
     if create:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'w') as f:
-            json.dump(value, f); f.flush(); os.fsync(f.fileno())
+            json.dump(value, f)
+            f.flush()
+            os.fsync(f.fileno())
     else:
         private_read(path)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-            f.write(json.dumps(value).encode()); f.flush(); os.fsync(f.fileno())
+            f.write(json.dumps(value).encode())
+            f.flush()
+            os.fsync(f.fileno())
             temp = f.name
         os.replace(temp, path)
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -100,7 +104,8 @@ def validate_target(target):
 
 def bound(root):
     root = Path(root)
-    directory(root.parent); directory(root)
+    directory(root.parent)
+    directory(root)
     if root.parent.name != '.spec-isolated' or str(uuid.UUID(root.name)) != root.name or root.resolve() != root:
         raise ValueError('not an isolated checkout')
     fields = private_read(root / '.spec-isolated-source', 16384).split(b'\0')
@@ -145,7 +150,7 @@ def inspect(root):
     # Includes tracked deletions and nonignored untracked files; no shell pathspecs.
     paths = set(cmd.git('diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD').split(b'\0'))
     paths.update(cmd.git('ls-files', '--others', '--exclude-standard', '-z').split(b'\0'))
-    files = []
+    files: list[dict[str, str | None]] = []
     preview = ''
     for raw in sorted(paths - {b''}):
         name = raw.decode('utf-8')

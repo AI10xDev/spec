@@ -1,0 +1,25 @@
+name: Rust
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust with Clippy
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Typecheck all targets
+        run: cargo +stable check --locked --all-targets
+      - name: Lint all targets
+        # Keep these two lints visible until the existing test warnings are fixed.
+        run: >-
+          cargo +stable clippy --locked --all-targets -- -D warnings
+          --force-warn clippy::single_element_loop
+          --force-warn clippy::bool_assert_comparison

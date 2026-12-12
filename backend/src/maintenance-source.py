@@ -34,7 +34,10 @@ def atomic(path, data):
     if os.path.lexists(path):
         private(path)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(data); f.flush(); os.fsync(f.fileno()); name = f.name
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        name = f.name
     os.replace(name, path)
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -86,9 +89,12 @@ def main(source, request, audit):
         if op == 'reserve':
             if shutil.disk_usage(source).free < 1024 * 1024 * 1024:
                 raise ValueError('less than 1 GiB free on execution source')
-            home.mkdir(mode=0o700, exist_ok=True); private(home, True)
-            leasehome.mkdir(mode=0o700, exist_ok=True); private(leasehome, True)
-            lease.mkdir(mode=0o700, exist_ok=True); private(lease, True)
+            home.mkdir(mode=0o700, exist_ok=True)
+            private(home, True)
+            leasehome.mkdir(mode=0o700, exist_ok=True)
+            private(leasehome, True)
+            lease.mkdir(mode=0o700, exist_ok=True)
+            private(lease, True)
             if existing is None:
                 # A partial reservation is intentionally blocking, never auto-repaired.
                 if os.path.lexists(record):
@@ -110,7 +116,8 @@ def main(source, request, audit):
         if op == 'retire_clean':
             if os.path.lexists(registry / ('retained-' + request['checkout'])) or os.path.lexists(checkout / '.spec-runs/task-v1.json'):
                 raise ValueError('retained recursive checkout must not be retired')
-            private(home, True); private(checkout, True)
+            private(home, True)
+            private(checkout, True)
             if not audit(str(checkout)) or not shutil.rmtree.avoids_symlink_attacks:
                 raise ValueError('checkout not demonstrably clean')
             # Only a complete task checkout selected by this live owner is removed.
@@ -121,8 +128,10 @@ def main(source, request, audit):
                 raise ValueError('checkout exists; do not assume no submission')
         elif op != 'release':
             raise ValueError('invalid source operation')
-        record.unlink(); owner.unlink()
-        private(lease, True); lease.rmdir()
+        record.unlink()
+        owner.unlink()
+        private(lease, True)
+        lease.rmdir()
         os.fsync(fd)
         return {'released': True}
     finally:
@@ -133,7 +142,7 @@ if __name__ == '__main__':
     try:
         # The transport supplies the fixed embedded audit implementation, not a path.
         ns = {'__name__': 'maintenance_audit'}
-        exec(AUDIT_SOURCE, ns)
+        exec(globals()['AUDIT_SOURCE'], ns)
         req = json.loads(sys.stdin.buffer.read(4097))
         print(json.dumps(main(sys.argv[1], req, ns['audit'])))
     except Exception:

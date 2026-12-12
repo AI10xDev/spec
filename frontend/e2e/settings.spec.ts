@@ -228,7 +228,8 @@ test("saved profiles switch only after saving and block rather than replace stag
   const provider = page.getByLabel("Provider", { exact: true })
   const save = page.getByRole("button", { name: "Save settings", exact: true })
   await expect(summary).toContainText("No saved profile; host configuration is still required.")
-  await expect(summary).toContainText("Staged builds require host-configured Astra for Builder and Integrator, with optional Sol advisory supervision.")
+  const stagedRoles = "On the execution host, Builder uses Astra 6.2 and Integrator uses Sol 6.2. The optional read-only supervisor uses Astra 6.2."
+  await expect(summary).toContainText(stagedRoles)
   await expect(page.locator("#provider-help")).toContainText("No saved provider, including Azure, can override staged build agents.")
   await provider.selectOption("openrouter")
   await expect(summary).toContainText("No saved profile; host configuration is still required.")
@@ -256,13 +257,13 @@ test("saved profiles switch only after saving and block rather than replace stag
   await expect(summary).toContainText("This profile does not replace Astra or Sol.")
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("repository-save and Performance will use execution host defaults")
-    expect(dialog.message()).toContain("Staged builds reject saved profiles and require host-configured Astra, with optional Sol advisory supervision")
+    expect(dialog.message()).toContain(`Staged builds reject saved profiles. ${stagedRoles}`)
     expect(dialog.message()).toContain("Resetting removes the profile blocker but does not configure the host")
     await dialog.accept()
   })
   await page.getByRole("button", { name: "Reset to environment" }).click()
   await expect(summary).toContainText("No saved profile; host configuration is still required.")
-  await expect(page.getByRole("status")).toContainText("Staged builds still require host-configured Astra, with optional Sol advisory supervision.")
+  await expect(page.getByRole("status")).toContainText(stagedRoles)
 })
 
 test("retains a key only for the same provider and endpoint and clears abandoned keys", async ({ page }) => {

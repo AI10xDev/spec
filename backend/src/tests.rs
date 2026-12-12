@@ -36,6 +36,7 @@ pub(super) fn app(root: &FsPath) -> App {
         root: root.to_owned(),
         token: "test-token".into(),
         remote: None,
+        remote_chat: Arc::default(),
         computeruse: Arc::default(),
         completion: None,
         research: Arc::new(research_settings::Store::open(

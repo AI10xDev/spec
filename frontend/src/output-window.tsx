@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { createPortal } from "react-dom"
+import { observeReadResume } from "./resume-reads"
 
-export function OutputWindow({ children }: { children: (control: ReactNode, detached: boolean) => ReactNode }) {
+export function OutputWindow({ children, onResume }: { children: (control: ReactNode, detached: boolean) => ReactNode; onResume: () => void }) {
   const host = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const popup = useRef<Window | null>(null)
@@ -13,6 +14,7 @@ export function OutputWindow({ children }: { children: (control: ReactNode, deta
   })
   const [detached, setDetached] = useState(false)
   const [error, setError] = useState("")
+  const resumeReads = useEffectEvent(onResume)
 
   useEffect(() => {
     host.current?.append(container)
@@ -28,6 +30,9 @@ export function OutputWindow({ children }: { children: (control: ReactNode, deta
   useEffect(() => {
     if (!detached) return
     const child = popup.current!
+    const stopObserving = observeReadResume(child, resumeReads)
+    // The popup may already have received focus before its content was mounted.
+    resumeReads()
     const restore = () => {
       // Move the same portal target: drafts, selection and queued actions stay owned by the workspace.
       host.current?.append(container)
@@ -38,6 +43,7 @@ export function OutputWindow({ children }: { children: (control: ReactNode, deta
     const timer = window.setInterval(() => { if (child.closed) restore() }, 300)
     button.current?.focus()
     return () => {
+      stopObserving()
       clearInterval(timer)
       child.removeEventListener("pagehide", restore)
       child.close()

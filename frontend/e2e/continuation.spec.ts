@@ -53,6 +53,90 @@ const buttonName = "Use recommended & continue"
 const savedBuild = { parent_id: running.id, name: "first.md", revision: "acknowledged-snapshot", status: "waiting" }
 const builder = { ...completed, stage: "builder" as const, approvable: true, report: "Validated builder plan\nImplement <safely> and verify end-to-end.", truncated: true }
 
+for (const result of ["completed", "feedback draft", "running", "different run", "unavailable", "request failed", "missing run"] as const) {
+  test(`idle Builder approval checks remote completion: ${result}`, async ({ page }) => {
+    await page.clock.install()
+    const initial = { ...builder, status: "running", recoverable: true, approvable: false, report: null }
+    const { writes, errors } = await workspace(page, initial)
+    let reads = 0
+    let recovered = false
+    await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: recovered ? builder : initial }))
+    await page.route("**/api/files/first.md/run/log", route => {
+      reads++
+      recovered = result === "completed" || result === "feedback draft"
+      if (result === "request failed") return route.fulfill({ status: 502, json: { error: "SSH unavailable" } })
+      return route.fulfill({ json: recovered ? builder
+        : result === "different run" ? { ...builder, id: "replacement-builder" }
+        : result === "unavailable" ? { ...initial, status: "unavailable (SSH failed)" }
+        : result === "missing run" ? null
+        : initial })
+    })
+    if (result === "feedback draft") await page.getByLabel("Feedback to build session").fill("Unsent plan revision")
+    const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+    await expect(approve).toBeDisabled()
+    await page.clock.runFor(29_000)
+    expect(reads).toBe(0)
+    await page.clock.runFor(3_000)
+    await expect.poll(() => reads).toBe(1)
+    if (result === "completed") {
+      await expect(approve).toBeEnabled()
+      await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(builder.report)
+    } else {
+      await expect(approve).toBeDisabled()
+      if (result === "feedback draft") {
+        await expect(approve).toHaveAccessibleDescription(/clear the feedback draft/)
+        await expect(page.getByLabel("Feedback to build session")).toHaveValue("Unsent plan revision")
+      } else await expect(page.getByRole("region", { name: "Builder report", exact: true })).toHaveCount(0)
+    }
+    await page.clock.runFor(5_000)
+    expect(reads).toBe(1)
+    await expect(page.getByRole("textbox", { name: "Edit first.md", exact: true })).toHaveValue("Saved first.md")
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+for (const wake of ["focus", "online", "pageshow", "visibilitychange", "deadline"]) {
+  test(`stalled output polling recovers on ${wake} without relaunching`, async ({ page }) => {
+    await page.clock.install()
+    const initial = { ...running, stage: "builder" as const, output: "# Todos (Builder)\n[ ] Verify recovery\n\n" }
+    const { writes, errors } = await workspace(page, initial)
+    let reads = 0
+    let release!: () => void
+    const stalled = new Promise<void>(resolve => { release = resolve })
+    await page.route("**/api/runs/prior-harness", async route => {
+      if (++reads === 1) {
+        await stalled
+        // An obsolete response must not roll the UI back after reconnection.
+        await route.fulfill({ json: initial }).catch(() => {})
+      } else {
+        await route.fulfill({ json: { ...initial, output: "# Todos (Builder)\n[✓] Verify recovery\n\nRecovered log after inactivity" } })
+      }
+    })
+    await expect.poll(() => reads).toBe(1)
+    if (wake === "deadline") {
+      await page.clock.runFor(60_100)
+      await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).toContainText("connection unavailable")
+      await expect(page.getByLabel("Run output")).toHaveText(initial.output)
+      await page.clock.runFor(2600)
+    } else {
+      await page.evaluate(event => {
+        if (event === "visibilitychange") document.dispatchEvent(new Event(event))
+        else window.dispatchEvent(new Event(event))
+      }, wake)
+    }
+    try {
+      await expect(page.getByLabel("Run output")).toContainText("Recovered log after inactivity")
+      await expect(page.getByRole("region", { name: "Build progress for first.md", exact: true }).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100")
+      await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).not.toContainText("connection unavailable")
+    } finally { release() }
+    await expect(page.getByLabel("Run output")).toContainText("Recovered log after inactivity")
+    await expect(page.getByRole("textbox", { name: "Edit first.md" })).toHaveValue("Saved first.md")
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 async function workspace(page: Page, output: (Output & { continuable?: boolean }) | null = completed, execution = true, mode: "manual" | "adaptive" = "manual") {
   const writes: { path: string; method: string; body: unknown }[] = []
   const dialogs: string[] = []
@@ -112,6 +196,55 @@ for (const width of [1440, 390, 320]) {
   })
 }
 
+for (const recovery of ["resume", "retry"]) {
+  test(`handoff recovery keeps checking a reserved Integrator after an unknown launch and ${recovery}`, async ({ page }) => {
+    const initial = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null as string | null, authorization: null as "adaptive" | null } }
+    const { writes, errors } = await workspace(page, initial, true, "adaptive")
+    const reserved = { ...initial, handoff: { ...initial.handoff, status: "unknown", reason: "launch_interrupted_no_automatic_retry", child_id: "reserved-child", authorization: "adaptive" } }
+    let available = false
+    let childReads = 0
+    await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: reserved }))
+    await page.route("**/api/runs/reserved-child", route => {
+      childReads++
+      return route.fulfill(available ? { json: { ...running, id: "reserved-child", stage: "integrator", output: "# Todos (Integrator)\n[✓] Recovered implementation\n\nRecovered Integrator logs", handoff: { ...initial.handoff, status: "implementation", reason: "durable_launch_claim", authorization: "adaptive" } } } : { status: 404, json: { error: "Run not found" } })
+    })
+    await expect(page.getByLabel("Implementation handoff status")).toContainText("Launch outcome is unknown")
+    await expect.poll(() => childReads).toBeGreaterThan(0)
+    await expect(page.getByRole("alert")).toContainText("status reads will retry without relaunching implementation")
+    await expect(page.getByLabel("Run output")).toHaveText(initial.output)
+    // Returning to the same main workspace must retry status reads, never approval
+    // or execution, even if the saved parent last reported an unknown launch.
+    available = true
+    if (recovery === "resume") await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(page.getByLabel("Run output")).toContainText("Recovered Integrator logs")
+    await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100")
+    await expect(page.getByLabel("Implementation handoff status")).toContainText("This is the linked Integrator")
+    await expect(page.getByRole("alert")).toHaveCount(0)
+    await expect(page.getByRole("textbox", { name: "Edit first.md" })).toHaveValue("Saved first.md")
+    expect(childReads).toBeGreaterThan(0)
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+for (const mismatch of ["id", "name"]) {
+  test(`handoff rejects a mismatched child ${mismatch} and keeps recovering the reserved run`, async ({ page }) => {
+    const initial = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null as string | null, authorization: null as "adaptive" | null } }
+    const { writes, errors } = await workspace(page, initial, true, "adaptive")
+    const child = { ...running, id: "reserved-child", stage: "integrator", output: "Correct Integrator logs" }
+    let response = { ...child, [mismatch]: "unrelated-run", output: "WRONG RUN LOGS" }
+    await page.route("**/api/runs/prior-harness", route => route.fulfill({ json: { ...initial, handoff: { ...initial.handoff, status: "started", reason: "durable_launch_claim", child_id: child.id, authorization: "adaptive" } } }))
+    await page.route("**/api/runs/reserved-child", route => route.fulfill({ json: response }))
+    await expect(page.getByRole("alert")).toContainText("Linked run identity did not match")
+    await expect(page.getByLabel("Run output")).toHaveText(initial.output)
+    response = child
+    await expect(page.getByLabel("Run output")).toHaveText(child.output)
+    await expect(page.getByRole("alert")).toHaveCount(0)
+    expect(writes).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 test("adaptive background handoff follows the child without browser approval or editor replacement", async ({ page }) => {
   let current = { ...builder, handoff: { mode: "adaptive" as const, status: "assessing", reason: "awaiting_validated_builder", child_id: null as string | null, authorization: null as "adaptive" | null } }
   const { writes, dialogs, errors } = await workspace(page, current, true, "adaptive")
@@ -162,6 +295,48 @@ test("adaptive needs-input cannot approve and failed pause never sends feedback"
   await expect(page.getByRole("alert")).toContainText("Pause not acknowledged")
   expect(writes).toEqual([{ path: "/api/runs/prior-harness/handoff/pause", method: "POST", body: {} }])
 })
+
+for (const wake of ["focus", "visibilitychange", "online"]) {
+  test(`standalone output resumes a stalled read on ${wake} while workspace is hidden`, async ({ page }) => {
+    const initial = { ...running, stage: "builder" as const, output: "# Todos (Builder)\n[ ] Check reconnection\n\n" }
+    const { writes, errors } = await workspace(page, initial)
+    const draft = "Keep this unsent follow-up"
+    await page.getByRole("textbox", { name: "Feedback to build session" }).fill(draft)
+    const opened = page.waitForEvent("popup")
+    await page.getByRole("button", { name: "Maximize output", exact: true }).click()
+    const popup = await opened
+    popup.on("pageerror", error => errors.push(error.message))
+    await expect(popup.getByLabel("Run output")).toHaveText(initial.output)
+    // A separate output window can be foregrounded while its polling owner is hidden.
+    await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, get: () => true }))
+    let reads = 0
+    let release!: () => void
+    const stalled = new Promise<void>(resolve => { release = resolve })
+    await page.route("**/api/runs/prior-harness", async route => {
+      if (++reads === 1) {
+        await stalled
+        await route.fulfill({ json: initial }).catch(() => {})
+      } else {
+        await route.fulfill({ json: { ...initial, output: "# Todos (Builder)\n[✓] Check reconnection\n\nRecovered in standalone output" } })
+      }
+    })
+    try {
+      await expect.poll(() => reads).toBe(1)
+      await popup.evaluate(event => {
+        if (event === "visibilitychange") document.dispatchEvent(new Event(event))
+        else window.dispatchEvent(new Event(event))
+      }, wake)
+      await expect(popup.getByLabel("Run output")).toContainText("Recovered in standalone output")
+      await expect(popup.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100")
+      await expect(popup.getByRole("textbox", { name: "Feedback to build session" })).toHaveValue(draft)
+      expect(writes).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      release()
+      await popup.close()
+    }
+  })
+}
 
 for (const width of [1440, 390]) {
   test(`staged approval requires confirmation and starts a fresh integrator at ${width}px`, async ({ page }) => {
@@ -222,6 +397,31 @@ for (const width of [1440, 390]) {
     expect(errors).toEqual([])
   })
 }
+
+test("detached approval confirms in the output window before starting the Integrator", async ({ page }) => {
+  const { writes, dialogs } = await workspace(page, builder)
+  const opened = page.waitForEvent("popup")
+  await page.getByRole("button", { name: "Maximize output" }).click()
+  const popup = await opened
+  const approve = popup.getByRole("button", { name: "Approve & implement", exact: true })
+  const confirmations: string[] = []
+  popup.on("dialog", async dialog => {
+    confirmations.push(dialog.message())
+    if (confirmations.length === 1) await dialog.dismiss()
+    else await dialog.accept()
+  })
+  await approve.click()
+  expect(dialogs, "the opener must not own the confirmation").toEqual([])
+  expect(confirmations[0]).toContain(builder.id)
+  expect(writes).toEqual([])
+
+  await page.route("**/api/runs/prior-harness/approve", route => route.fulfill({ json: { id: "child" } }))
+  await page.route("**/api/runs/child", route => route.fulfill({ json: { ...completed, id: "child", stage: "integrator", report: "Verified implementation" } }))
+  await approve.click()
+  await expect(popup.getByRole("region", { name: "Integrator report", exact: true })).toContainText("Verified implementation")
+  expect(confirmations).toHaveLength(2)
+  expect(writes).toEqual([{ path: "/api/runs/prior-harness/approve", method: "POST", body: {} }])
+})
 
 for (const queued of [false, true]) {
   test(`staged ${queued ? "queued" : "immediate"} feedback revises builder and never approves`, async ({ page }) => {
@@ -310,6 +510,10 @@ test("staged local edits stay unapprovable after autosave until a new builder us
 })
 
 for (const scenario of [
+  { name: "server input blocker without adaptive ticket", output: { ...builder, approvable: false, approval_blocker: "Builder needs input; revise it with the missing answer before implementation." }, reason: "Builder needs input" },
+  { name: "server saved snapshot mismatch", output: { ...builder, approvable: false, approval_blocker: "The saved spec differs from the snapshot used by this Builder. Save & run a new Builder for the current spec." }, reason: "saved spec differs" },
+  { name: "server stopped run after reload", output: { ...builder, approvable: false, approval_blocker: "Stop was requested for this Builder. Its approval is revoked, even if it later completed." }, reason: "Stop was requested" },
+  { name: "server remote configuration mismatch", output: { ...builder, approvable: false, approval_blocker: "The execution configuration differs from this Builder's saved configuration." }, reason: "execution configuration differs" },
   { name: "missing eligibility", output: { ...builder, approvable: undefined }, reason: "The server has not marked this Builder approvable" },
   { name: "ineligible", output: { ...builder, approvable: false }, reason: "The server has not marked this Builder approvable" },
   { name: "missing report", output: { ...builder, report: null }, reason: "No validated Builder report is available" },

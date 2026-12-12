@@ -28,7 +28,7 @@ the final validated report. The version-1 outer runner envelope is unchanged.
 The application adapter asks the Builder for exactly one standalone
 `SPEC_HANDOFF_ASSESSMENT_V1` / single-line JSON /
 `END_SPEC_HANDOFF_ASSESSMENT_V1` section outside code fences. Only that private
-validated final report is parsed, never a log tail, spec, memory report or Sol
+validated final report is parsed, never a log tail, spec, memory report or supervisor
 advice. The parser rejects extra/duplicate fields, duplicate or quoted/fenced
 markers, partial sections, unknown enums/versions, NUL, oversized evidence and
 run/snapshot mismatches. JSON is capped at 16 KiB; evidence lists at 32 strings
@@ -124,7 +124,7 @@ stage writes a separate private remote `result.json` with this envelope:
 ```
 
 Results use `builder` or `integrator`; handoffs must use `builder`. The report
-comes from the executing actor's final settled step, never Sol's advice. The
+comes from the executing actor's final settled step, never the supervisor's advice. The
 nonempty report is limited to 120 KiB UTF-8. The backend checks the envelope, stage,
 provenance, private storage and successful remote status before exposing it.
 The UI displays the report separately from the capped/truncated runtime log, so
@@ -134,16 +134,34 @@ Missing/invalid results cannot authorize approval or continuation; result transp
 failures remain unresolved for recovery. Legacy runs without staged metadata need
 a new Builder, not an inferred approval from old logs.
 
+If the approval button says the Builder is still running after its output stops,
+use **Refresh approval status** to check the remote log, completion status and
+validated report without rerunning the spec. The editor also performs this check
+after 30 seconds of unchanged running Builder output: a stalled SSH attachment
+can otherwise keep serving a cached running status after remote completion. This
+check never approves or relaunches work, and a genuinely running Builder or an
+unavailable/invalid result remains blocked.
+
+For a completed report that remains unapprovable after refresh, the server returns
+an `approval_blocker` explanation from the same checks used at approval admission.
+The editor displays the specific blocker instead of a generic eligibility message:
+changed or unreadable saved spec, changed SSH configuration, queued revision,
+stopped/superseded/already-claimed run, checkpoint/finalization problem, or unanswered
+Builder input. Manual Builders can also need input, even without an adaptive
+handoff status. Answer those questions using **Send & revise builder**; refreshing
+does not answer them or authorize implementation. Rebuild/restart the backend and
+reload the updated UI to receive these explanations; older servers still return
+the generic fallback. No eligibility requirement is relaxed.
+
 ## Models, Tools And Questions
 
-**GPT-Astra (`azure/gpt-6-astra`) is the required executing model in both stages**;
-there is no execution-model fallback. Clear the selected execution profile in
-Settings and configure Astra on the execution host. Selected single-model profiles
-are rejected for staged builds, not substituted for Astra.
+**Builder uses `azure/gpt-6.2-astra`; Integrator uses `azure/gpt-6.2-sol`.**
+There is no execution-model fallback. Configure both models on the execution host
+and clear any selected execution profile in Settings. Staged builds reject those profiles.
 
-GPT-Sol (`azure/gpt-6-sol`) is optional, read-only, nonblocking advisory. Missing
-Sol, setup/provider errors, timeouts, malformed advice and block/fix verdicts do
-not gate execution startup, tools or successful completion. Sol has only `read`
+The optional read-only supervisor uses `azure/gpt-6.2-astra`. Its absence,
+setup/provider errors, timeouts, malformed advice and block/fix verdicts do
+not gate execution startup, tools or successful completion. The supervisor has only `read`
 and its own session's `todowrite`; its interactive requests are rejected. It
 maintains a separate advisory checklist, excluded from execution progress. There
 is no model-mediated approval gate or forced review/fix loop. The detached Bash
@@ -173,11 +191,13 @@ from automatically answering a tool's runtime question.
 
 The host owner must explicitly install OpenCode from
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork), `main` commit
-`e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation.
-Install the checkout's runner and dependencies and rebuild its V2-capable engine;
-copying only `run-spec.sh` is insufficient. Bun is required by the runner. The
-engine is selected by `SPEC_OPENCODE`, otherwise the checkout's host-specific
-compiled binary if present, then an executable `opencode-source` on PATH.
+`e60a017d878486eb6b143e55cb9b9f320091d46d` with the
+[stage-specific models](INSTALLATION.md#configure-models-and-policy), or an equivalent
+staged implementation with the same role assignments.
+Rebuild the V2-capable engine on the execution host. For the runner, use the
+[session source included with Spec](../session/README.md) and Bun, or install a
+compatible staged runner from the engine checkout. Copying only `run-spec.sh` is
+insufficient. Set `SPEC_OPENCODE` to the absolute compiled engine path.
 The [installation walkthrough](INSTALLATION.md#install-the-external-runner) covers
 cloning that external checkout, building the engine, configuring models/policy,
 exporting trusted paths and checking the contract without provider work.
@@ -231,10 +251,57 @@ Host-policy changes are a separate, explicit host-owner action.
 `maxFixes` remains parsed for existing host policies but does not trigger a forced
 repair loop. `runTimeoutMs` limits execution even though the outer Bash supervisor
 has no overall runtime limit. Numeric `maxTokens` is the **executing actor's
-per-sweep reported-token budget**, excluding Sol; `null` disables that cap. Both
+per-sweep reported-token budget**, excluding supervisor usage; `null` disables that cap. Both
 actors' usage is reported, and continuation gets a fresh budget. In-flight work,
 hidden retries and unreported usage can exceed reported thresholds; enforce hard
 billing caps at the provider.
+
+### Checking an Azure token rate limit
+
+The [paced execution-host engine](../session/README.md#sol-request-pacing) spaces supervised Sol HTTP attempts, including native retries. Its defaults are **187,500 estimated TPM and 187 RPM per engine process**, based on the Australia East deployment's 250,000 TPM and 250 RPM. Set `SPEC_SOL_TPM` and `SPEC_SOL_RPM` to positive integer client targets in the execution user's environment. Divide the budget among simultaneous builds and leave headroom for other clients; the limiter does not coordinate processes or change Azure quota. Builder and supervisor requests to Astra are unaffected.
+
+The token window reserves an estimate for the full serialized request (one token per three UTF-8 bytes) plus requested output, or the model output allowance if omitted. If a single request exceeds the local minute budget, the engine first tries lowering the output limit while keeping at least 1,024 output tokens (or the original allowance if smaller). If necessary it replaces older plain-text tool results, oldest first, with explicit omission notices in the outgoing request only. The latest tool batch, user instructions and approved handoff remain intact. If the request still cannot fit, it fails before sending: reduce context rather than waiting. Azure's own estimate can differ, so a provider rate limit is still possible.
+
+If the Integrator stream reports `rate_limit_exceeded`, check the deployment
+used by its configured `api.id` (normally `gpt-6.2-sol`), not the Builder’s
+deployment. An Azure deployment can be healthy but have too little assigned
+capacity even when the subscription has unused regional quota. These read-only
+checks show the deployment’s effective limits and the region’s quota by SKU:
+
+```sh
+az cognitiveservices account deployment show --subscription "$SUBSCRIPTION" \
+  -g "$RESOURCE_GROUP" -n "$ACCOUNT" --deployment-name "$DEPLOYMENT" \
+  --query '{state:properties.provisioningState,sku:sku,limits:properties.rateLimits}'
+az cognitiveservices usage list --subscription "$SUBSCRIPTION" -l "$REGION" \
+  --query "[?contains(name.value, 'gpt-6.2-sol')].{quota:name.value,used:currentValue,limit:limit}" -o table
+```
+
+If the deployment owner increases capacity, allow time for the data plane to
+pick up the change. Verify with a small, tool-free streaming request to the same
+deployment: look for output text and `response.completed`, not just HTTP 200 or
+provisioning state `Succeeded`. This check does not require replaying the build.
+
+### Diagnosing a runner deadline abort
+
+A final runner summary such as
+`Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded`
+reports an **execution deadline**, not an SSH broken pipe or a token-budget error.
+The runner's timer is controlled by the policy loaded at invocation start. A
+`runTimeoutMs` of `3600000` is one hour; it is independent of browser focus and
+SSH attachment keepalives. `usage=unresolved` means reported token usage is
+incomplete, not a final provider/billing total.
+
+Use **Load nohup output** to confirm the existing run's final status. Reconnecting
+does not resume an aborted runner. Inspect partial edits and any retained session
+claims before an explicitly authorized new attempt. If the deadline is too short
+for the task, the execution-host owner must review the trusted runtime policy;
+editing this repository's policy snapshot or reloading the editor does not change
+an active runner. Do not delete retained claims or retry failed work automatically.
+
+The UI can explain a recognized runner deadline summary in the available log but
+does not derive authoritative run status, approval, or continuation eligibility
+from that text. Quoted examples and advisory-actor messages are not execution
+deadline evidence. Ordinary log truncation may omit the summary entirely.
 
 Use restricted OS identities, containers and IAM for hard boundaries. Tools and
 trusted plugins retain the execution user's authority and can access credentials,

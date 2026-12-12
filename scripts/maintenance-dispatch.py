@@ -31,14 +31,14 @@ def config(path):
     if any(ord(c) < 33 or ord(c) > 126 for c in token) or any(ord(c) < 33 for c in url):
         raise ValueError('Control characters not permitted')
     parsed = urllib.parse.urlsplit(url)
-    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('', '/'):
+    if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('', '/'):
         raise ValueError('Provide only the backend origin')
     loopback = parsed.hostname == 'localhost'
     try:
         loopback = loopback or ipaddress.ip_address(parsed.hostname).is_loopback
     except ValueError:
         pass
-    if not parsed.hostname or (parsed.scheme != 'https' and not (parsed.scheme == 'http' and loopback)):
+    if parsed.scheme != 'https' and not (parsed.scheme == 'http' and loopback):
         raise ValueError('Use HTTPS or loopback HTTP')
     return url.rstrip('/') + '/api/maintenance/tick', token
 

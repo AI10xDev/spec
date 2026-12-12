@@ -84,9 +84,9 @@ that runner and does not deploy it. See [host setup](INSTALLATION.md#install-the
 Interactive `.bashrc` and login profiles are not loaded; export the absolute runner
 path in trusted `~/.bash_aliases`, outside interactive-shell guards.
 
-Both stages require executing model `azure/gpt-6-astra` on the host; selected
-execution profiles are rejected. Sol (`azure/gpt-6-sol`) is optional read-only,
-nonblocking advice, never an approval gate. The adapter keeps
+Builder uses `azure/gpt-6.2-astra` and Integrator uses `azure/gpt-6.2-sol` on the host;
+selected execution profiles are rejected. The optional read-only Astra 6.2 supervisor
+gives nonblocking advice, never approval. The adapter keeps
 `SPEC_BUILD_FOREGROUND=1 SPEC_BUILD_AUTO=1` with `SPEC_BUILD_SUPERVISED=1`, but sets
 `OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS=0 OPENCODE_QUESTION_AUTO_RECOMMEND=0`.
 Read/edit are allowed; `task`, `external_directory`, `glob` and `grep` are denied.
@@ -108,10 +108,10 @@ remains in private local run records for approval and recovery.
 The **Builder report** or **Integrator report** appears separately from runtime
 logs. It is read from private `result.json`, checked for valid envelope, stage,
 provenance and successful status, and persisted independently of the truncated log
-tail. Reports are at most 120 KiB UTF-8 and come from the executing actor, not Sol.
+tail. Reports are at most 120 KiB UTF-8 and come from the executing actor, not the supervisor.
 Validation does not verify implementation or report claims. Read the report and
 inspect actual remote diffs/checks before proceeding. The task bar counts only
-the current executing stage's reported todos; Sol's checklist is separate advice
+the current executing stage's reported todos; the supervisor's checklist is separate advice
 and does not change execution progress or establish correctness.
 
 Use **Send & revise builder** or **Use recommended & revise builder** to revise a
@@ -164,14 +164,14 @@ Builds (including continuations), repository saves, and [optimization](../REFERE
 
 The inner staged runner still enforces host-policy `runTimeoutMs` and any numeric
 `maxTokens` budget for the executing actor's reported usage per sweep, excluding
-Sol. `reviewTimeoutMs` only bounds optional advice. Outer keep-alives do not disable
+the supervisor. `reviewTimeoutMs` only bounds optional advice. Outer keep-alives do not disable
 these limits, and reported-token budgets are not hard provider billing caps.
 
 - At most one unresolved run per filename and 16 in total, including recovered or detached sessions whose completion is unconfirmed. Admission errors distinguish a blocked filename from the total run limit.
 - Latest 256 KiB of output per retained run. Recovery reads a bounded latest-256-KiB tail for all modes. Truncation is explicitly indicated.
 - At most 32 runs retained in memory; finished entries can be evicted but durable records remain on disk without automatic pruning.
 - Polling approximately every 650 ms for recoverable file runs, including background tabs; slower retry on fetch errors or unavailable/unknown recovered sessions.
-- Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase. This indicates process liveness, not model progress.
+- Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase. This indicates process liveness, not model progress.
 - Normal process exit and explicit cancellation still end runs. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged. Network loss may prevent Stop confirmation. Exit code `124` can still indicate a child timeout or an older supervisor's watchdog timeout.
 - Ctrl+C/SIGTERM detaches on normal server shutdown; uploaded builds continue remotely.
 - Closing a browser page does not stop execution.

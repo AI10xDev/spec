@@ -116,7 +116,8 @@ These are backend checks, not just UI restrictions. Resolve drafts/queued revisi
 before approval and obtain a new Builder report for changed requirements. Legacy
 runs without staged metadata need a new Builder.
 
-Both stages require Astra; Sol is optional read-only, nonblocking advice. The
+Builder uses Astra 6.2 and Integrator uses Sol 6.2. The optional read-only
+Astra 6.2 supervisor gives nonblocking advice. The
 runner automatically approves permitted tool requests once, not globally always.
 Read/edit are allowed; `task`, `external_directory`, `glob` and `grep` are denied.
 Runtime questions, even recommended options, are not autoanswered: the agent must
@@ -131,7 +132,7 @@ lists guide the models, not enforce a sandbox or a model-mediated approval gate.
    it, then use Save & run after reading the execution warning.
 3. Inspect the Builder report and preliminary remote diff/checks. Revise its plan
    or answer reported questions with same-stage feedback as needed. The task bar
-   counts the executing actor's todos, not verified requirements; optional Sol
+   counts the executing actor's todos, not verified requirements; optional supervisor
    advice does not affect that percentage. Keep-alives mean process liveness.
 4. In Auto when safe, an eligible report starts one fresh Integrator automatically.
    Higher-risk/unsupported cases offer **Review & implement**; missing input needs

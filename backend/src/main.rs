@@ -39,12 +39,16 @@ mod feature_review;
 mod handoff;
 mod maintenance;
 mod memory;
+mod opencode_settings;
 mod publication;
 mod queued_builds;
 mod realtime;
 mod recovery;
 mod recursive;
 mod remote;
+mod remote_chat;
+#[cfg(test)]
+mod remote_chat_tests;
 mod research;
 mod research_settings;
 mod run_binding;
@@ -68,6 +72,7 @@ struct App {
     root: PathBuf,
     token: String,
     remote: Option<Remote>,
+    remote_chat: Arc<remote_chat::State>,
     computeruse: Arc<computeruse::Bridge>,
     completion: Option<Completion>,
     research: Arc<research_settings::Store>,
@@ -231,6 +236,8 @@ struct Output {
     report: Option<String>,
     #[serde(default)]
     approvable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_blocker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<handoff::Ticket>,
 }
@@ -1261,6 +1268,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
         .iter()
         .find(|job| job.id == id)
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Run not found".into()))?;
+    let approval_blocker = workflow::approval_blocker(&app, job)?;
     Ok(Json(Output {
         id: job.id.clone(),
         name: job.name.clone(),
@@ -1269,10 +1277,11 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
             .into_owned(),
         truncated: job.truncated,
         recoverable: job.recover || (job.stage.is_some() && job.attached),
-        continuable: !job.repository_save && !job.optimization && !publication::terminal(&job),
+        continuable: !job.repository_save && !job.optimization && !publication::terminal(job),
         stage: job.stage.clone(),
         report: workflow::report(job),
-        approvable: workflow::approvable(&app, job)?,
+        approvable: approval_blocker.is_none(),
+        approval_blocker,
         handoff: handoff::view(&app, &job.id)?,
     }))
 }
@@ -1307,6 +1316,7 @@ async fn output_log(
             let _files = app.files.lock().unwrap();
             let jobs = app.jobs.lock().unwrap();
             let cached = jobs.iter().find(|job| job.id == id).unwrap_or(&job);
+            let approval_blocker = workflow::approval_blocker(&app, cached)?;
             return Ok(Json(Some(Output {
                 id,
                 name,
@@ -1320,7 +1330,8 @@ async fn output_log(
                     && !publication::terminal(cached),
                 stage: cached.stage.clone(),
                 report: workflow::report(cached),
-                approvable: workflow::approvable(&app, cached)?,
+                approvable: approval_blocker.is_none(),
+                approval_blocker,
                 handoff: handoff::view(&app, &cached.id)?,
             })));
         }
@@ -1340,7 +1351,7 @@ async fn output_log(
     } else {
         None
     };
-    let (status, recoverable, report, approvable) = {
+    let (status, recoverable, report, approval_blocker) = {
         // Completed entries can be evicted while SSH is in flight. Restore and
         // retain the cache guard through publication, as ordinary output reads do.
         let _files = app.files.lock().unwrap();
@@ -1387,10 +1398,15 @@ async fn output_log(
                 cached.status.clone(),
                 cached.stage.is_some() && cached.attached,
                 workflow::report(cached),
-                workflow::approvable(&app, cached)?,
+                workflow::approval_blocker(&app, cached)?,
             )
         } else {
-            (status, true, None, false)
+            (
+                status,
+                true,
+                None,
+                workflow::approval_blocker(&app, cached)?,
+            )
         }
     };
     // A disk snapshot must not replace the buffer an attached SSH stream is appending to.
@@ -1404,7 +1420,8 @@ async fn output_log(
         continuable: !job.repository_save && !job.optimization && !publication::terminal(&job),
         stage: job.stage.clone(),
         report,
-        approvable,
+        approvable: approval_blocker.is_none(),
+        approval_blocker,
         handoff: handoff::view(&app, &job.id)?,
     })))
 }
@@ -1547,11 +1564,18 @@ fn router(app: App) -> Router {
             "/api/config",
             get(|State(app): State<App>| async move {
                 let completion = app.ai_completion().is_some();
+                let chat = if app.settings.completion().is_some() {
+                    true
+                } else if let Some(remote) = &app.remote {
+                    app.remote_chat.available(remote).await
+                } else {
+                    completion
+                };
                 Json(serde_json::json!({
                     "execution": app.remote.is_some(),
                     "computeruse": app.computeruse.config.is_some(),
                     "completion": completion,
-                    "chat": completion,
+                    "chat": chat,
                     "realtime": app.realtime.is_some(),
                     "azureRealtime": app.azure_realtime.is_some(),
                 }))
@@ -1701,7 +1725,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let computeruse = Arc::new(computeruse::Bridge::new(computeruse::Config::from_env(
         remote.as_ref(),
     )?));
-    let completion = Completion::from_env();
+    let completion = opencode_settings::from_env().await;
     let ui = std::env::var("SPEC_UI_DIR").unwrap_or_else(|_| "../frontend/dist".into());
     let settings = Arc::new(settings::Store::from_env(
         &root,
@@ -1728,6 +1752,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         root,
         token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         remote,
+        remote_chat: Arc::default(),
         computeruse,
         completion,
         research: Arc::new(research_settings::Store::open(
@@ -1757,11 +1782,20 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         app.token
     );
     println!("Workspace: {}", app.root.display());
-    if app.ai_completion().is_some() {
+    if app.remote.is_some() && app.settings.profile().is_none() {
+        println!(
+            "Session chat: remote build host (Azure Astra); configuration checked when opening the workspace. Local ghost text: {}.",
+            if app.ai_completion().is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+    } else if app.ai_completion().is_some() {
         println!("AI chat and ghost text: enabled");
     } else {
         println!(
-            "AI chat and ghost text: disabled. Configure a provider in Settings, or set AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY in .env or the server environment and restart; see .env.example."
+            "AI chat and ghost text: disabled. No usable text provider was configured or discovered in local OpenCode. Choose a provider in Settings or configure the server environment and restart; see .env.example."
         );
     }
     if app.azure_realtime.is_some() {

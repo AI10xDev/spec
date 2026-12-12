@@ -1,0 +1,39 @@
+name: Script checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install checkers
+        run: python -m pip install ruff==0.11.13 mypy==1.16.1 mypy-baseline==0.7.4 shellcheck-py==0.10.0.1
+      - name: Lint Python
+        run: git ls-files -z -- '*.py' '*.pyi' ':!archive' | xargs -0 -r ruff check --
+      - name: Typecheck Python
+        run: |
+          git ls-files -z -- '*.py' '*.pyi' ':!archive' > "$RUNNER_TEMP/python-files"
+          mapfile -d '' -t files < "$RUNNER_TEMP/python-files"
+          # Exit 1 means type diagnostics; do not baseline tool failures (2+).
+          { mypy --no-color-output -- "${files[@]}" || test "$?" -eq 1; } | mypy-baseline filter
+      - name: Check shell scripts and sourced Bash fragments
+        run: |
+          git ls-files -z -- '*.sh' '*.bash' ':!archive' | while IFS= read -r -d '' file; do
+            bash -n -- "$file"
+            exceptions=()
+            case "$file" in
+              backend/src/remote-repository.bash) exceptions=(-e SC2034) ;; # read discards a porcelain entry
+              scripts/ssh-config.bash) exceptions=(-e SC2088) ;; # literal ~/ in a pattern and message
+            esac
+            shellcheck -x -s bash -S warning "${exceptions[@]}" -- "$file"
+          done

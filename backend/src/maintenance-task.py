@@ -4,7 +4,6 @@ Backend RPC exposes read-only base/inspect/reconcile. Same-user coordination is 
 an adversarial sandbox. Uncertain pre-ref intents block rather than retry effects.
 """
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,7 +44,10 @@ def atomic(path, value):
     if len(data) > LIMIT:
         raise ValueError('retention capacity reached')
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(data); f.flush(); os.fsync(f.fileno()); tmp = f.name
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        tmp = f.name
     os.replace(tmp, path)
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -71,7 +73,8 @@ class Git:
 
 def binding(root):
     root = Path(root)
-    private(root, True); private(root.parent, True)
+    private(root, True)
+    private(root.parent, True)
     if root.resolve() != root or root.parent.name != '.spec-isolated':
         raise ValueError('not isolated')
     uid(root.name)
@@ -119,7 +122,8 @@ def state(root):
 def setup(root, task, run):
     # Caller holds the source's exclusive launcher lock. No network here.
     root, gitdir, base, cmd = binding(root)
-    uid(task['session']); uid(run)
+    uid(task['session'])
+    uid(run)
     if task['base'] != base:
         raise ValueError('approved base changed')
     marker = gitdir / 'spec-harness' / ('retained-' + root.name)
@@ -160,7 +164,7 @@ def inspect(root):
     s, cmd = state(root)
     paths = set(cmd.run('diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD').split(b'\0'))
     paths.update(cmd.run('ls-files', '--others', '--exclude-standard', '-z').split(b'\0'))
-    files = []
+    files: list[dict[str, str | None]] = []
     for raw in sorted(paths - {b''}):
         name = raw.decode()
         if name == '.spec-isolated-source' or name.startswith('.spec-runs/'):
@@ -177,13 +181,15 @@ def inspect(root):
             if os.path.lexists(path) and not stat.S_ISDIR(os.lstat(path).st_mode):
                 raise ValueError('unsafe parent')
         path = root / name
-        after = None; mode = '100644'
+        after = None
+        mode = '100644'
         if os.path.lexists(path):
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
                 st = os.fstat(f.fileno())
                 if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                     raise ValueError('unsafe file')
-                after = text(f.read(32769)); mode = '100755' if st.st_mode & 0o111 else '100644'
+                after = text(f.read(32769))
+                mode = '100755' if st.st_mode & 0o111 else '100644'
         files.append({'path':name, 'after':after, 'mode':mode})
     result = {'base':s['base'], 'head':s['head'], 'files':files}
     if len(json.dumps(result).encode()) > 48000:
@@ -202,7 +208,9 @@ def commit(root, plan):
 
 def commit_locked(root, plan):
     root = Path(root)
-    uid(plan['id']); uid(plan['run']); uid(plan['session'])
+    uid(plan['id'])
+    uid(plan['run'])
+    uid(plan['session'])
     uid(plan['batch'])
     if type(plan['generation']) is not int or plan['generation'] < 0 or any(not re.fullmatch('[a-f0-9]{64}', plan[k]) for k in ('source_identity', 'spec_revision', 'evidence_sha256')):
         raise ValueError('invalid batch provenance')
@@ -237,13 +245,15 @@ def commit_locked(root, plan):
     oid = cmd.run('hash-object', '-t', 'commit', '--stdin', data=raw).decode().strip()
     intent = {'oid':oid, 'tree':tree, 'parent':s['head'], 'plan':plan}
     atomic(journal, intent)
-    s['pending'] = plan['id']; atomic(root / '.spec-runs/task-v1.json', s)
+    s['pending'] = plan['id']
+    atomic(root / '.spec-runs/task-v1.json', s)
     cmd.run('hash-object', '-w', '-t', 'commit', '--stdin', data=raw)
     admitted()
     cmd.run('update-ref', s['ref'], oid, s['head'])
     # Index settlement never touches worktree files; exact manifest tree only.
     cmd.run('read-tree', tree)
-    s['head'] = oid; s['pending'] = None
+    s['head'] = oid
+    s['pending'] = None
     atomic(root / '.spec-runs/task-v1.json', s)
     return {'committed':True, 'head':oid}
 
@@ -257,7 +267,8 @@ def main():
     if op == 'inspect':
         return inspect(root)
     if op == 'reconcile':
-        p = req['plan']; uid(p['id'])
+        p = req['plan']
+        uid(p['id'])
         intent = json.loads(read(root / '.spec-runs' / ('commit-' + p['id'] + '.json')))
         s, _ = state(root)
         return {'committed':intent['plan'] == p and s['head'] == intent['oid'], 'head':s['head']}

@@ -56,8 +56,8 @@ audit of a host-controlled executable. Interactive `.bashrc` and login profiles
 are not loaded. Repository-save retains its existing `spec build` path; Optimize
 and Performance remain separate and do not source the build alias file.
 
-Both stages require executing model `azure/gpt-6-astra`. Sol (`azure/gpt-6-sol`)
-is optional read-only advisory, with only read and own-session todo bookkeeping.
+Builder uses `azure/gpt-6.2-astra` and Integrator uses `azure/gpt-6.2-sol`.
+The optional Astra 6.2 supervisor has only read access and own-session todo bookkeeping.
 Its absence, errors, timeout or block/fix verdict never gates execution. There is
 no model-mediated approval gate or forced repair loop.
 
@@ -111,7 +111,7 @@ approval. Protect the token, host identity and engine/configuration accordingly.
 
 The separate private remote `result.json` must match the successful run's stage
 and provenance and pass envelope/file validation. Its report is bounded to
-120 KiB UTF-8 and comes from the executing actor, not Sol's advice. It is retrieved
+120 KiB UTF-8 and comes from the executing actor, not the supervisor's advice. It is retrieved
 separately from truncated logs and persisted with stage, original snapshot and
 approved handoff in local `.spec-output/` records. Missing/invalid results block
 staged success/approval; transport failure remains unresolved for recovery.
@@ -122,12 +122,12 @@ Validation checks structure/origin, not correctness or truth of the model's clai
 At most 16 unresolved builds are admitted at once, one per filename, including detached and recovered sessions. Optimization and repository saving additionally exclude conflicting execution across the repository. **Stop run** sends an explicit cancellation request and waits briefly for remote process-group cleanup confirmation. EOF, SSH disconnect, and normal server shutdown detach instead of cancelling. A separate-session supervisor ignores HUP; builds (including continuations), repository saves, and optimization have no overall supervisor runtime limit or UI attachment deadline. Normal process exit and explicit cancellation still end runs. Disconnects never fall back to local execution, but remote work may continue incurring costs indefinitely. Immediate termination cannot be guaranteed through a network outage. Children that create another group, a killed supervisor, disk failure, or host failure can escape ordinary build cleanup or leave stale snapshots. Closing the browser does not cancel execution.
 
 The inner staged runner still enforces host `runTimeoutMs` and numeric `maxTokens`
-for the executing actor's reported per-sweep usage, excluding Sol; `null` disables
+for the executing actor's reported per-sweep usage, excluding the supervisor; `null` disables
 the token cap. `reviewTimeoutMs` bounds optional advice, never an execution veto.
 Reported usage limits are not hard billing caps: in-flight work, hidden retries
 or unreported usage can exceed them. Use provider quotas for hard spending limits.
 
-Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode varies (`build`, `repository-save`, or `optimize`) and elapsed seconds increase. This is process liveness, not evidence of model progress. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts remain unchanged. Exit code `124` can still indicate a child timeout or a watchdog timeout from an older supervisor.
+Every 60 seconds while the child remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode varies (`build`, `repository-save`, or `optimize`) and elapsed seconds increase. This is process liveness, not evidence of model progress. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts remain unchanged. Exit code `124` can still indicate a child timeout or a watchdog timeout from an older supervisor.
 
 The backend embeds the supervisor script: rebuild and restart the actual SSH-launching backend to deploy this behavior. Updating only the execution VM does not update another machine's backend, and already-running supervisors retain their original behavior.
 
@@ -152,7 +152,11 @@ tools immediately in the same stage/session; it is not read-only output recovery
 
 ## Chat and voice boundary
 
-Session chat sends bounded spec/output context and recent conversation to the local server's Azure provider. This can include unsaved text; output is refreshed before each question. Answers are plain text with no tools. Context inspection previews current or frozen last-answer input. Editing Agent.md writes a revision-checked workspace file; it does not automatically install remote agent instructions.
+Session chat sends bounded spec/output context and recent conversation to the saved workspace provider, otherwise remote Azure Astra when SSH builds are enabled, otherwise the locally resolved provider. This can include unsaved text; output is refreshed before each question. Answers are plain text with no tools. Context inspection previews current or frozen last-answer input, not a historical provider-configuration snapshot. Editing Agent.md writes a revision-checked workspace file; it does not automatically install remote agent instructions.
+
+Remote-default chat uses a dedicated SSH helper, not a build runner or resumed agent session. It resolves supported nested V2 configuration and V1 migration, and reads only Azure credential columns from the selected engine's database with a read-only connection. A bounded `db path` command discovers channel-specific databases automatically and may initialize/migrate the engine's database; it does not start a model or session. JSONC is literal, matching the staged core loader, not arbitrary file substitution. Unsupported plugins, policies, OAuth and routing fail closed. Azure credentials remain on the execution host and are used there for direct HTTPS authentication; they are not returned to the local server/browser or copied into Settings. Spec/log context crosses SSH to that host and then goes to its provider. The availability probe makes no live provider call (cached 30 seconds when available, 5 seconds when unavailable); every answer resolves host configuration again. A remote failure never silently selects a local provider. Saved Settings explicitly override this route but block staged builds. Trust the execution host, its aliases, installed engine and configuration; tool-free chat is not isolation from other same-user host processes.
+
+Remote requests use bounded length-framed JSON on SSH stdin, never command-line context. Stdin stays open as a lifetime signal; closing the channel interrupts the helper, including a blocked provider request. Independent process/provider deadlines bound work if disconnect detection fails. Cancelling the helper cannot guarantee that a provider has stopped processing or billing an already-submitted request.
 
 OpenAI and Azure Realtime voice are independently configured. The backend mediates authenticated negotiation and keeps provider credentials server-side; microphone audio and a connection-time spec/output snapshot go to the selected provider. Voice requires microphone permission and HTTPS or localhost. Stopping or closing the panel releases the microphone; switching providers stops the prior session in that window. Browser transcript/context views are not a provider-retention guarantee. See [voice setup and privacy](realtime.md) for protocol, configuration isolation, and limits. Local chat/voice settings are not transferred to remote execution hosts.
 

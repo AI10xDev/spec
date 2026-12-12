@@ -393,6 +393,7 @@ test("mode is scoped to its tab; disabling and page reload restore normal Save a
     await route.fulfill({ response, json: { ...await response.json(), execution: true } })
   })
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await page.clock.runFor(100) // Let the debounced config refresh run on the paused fixture clock.
   await expect(page.getByRole("button", { name: "Save & run" })).toBeEnabled()
   bridge.mutations.length = 0
   await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")

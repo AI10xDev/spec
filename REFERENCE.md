@@ -214,11 +214,12 @@ or a remote frontend build. Optimization has additional requirements below.
 
 The host owner must explicitly install OpenCode from
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork), `main` commit
-`e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation,
+`e60a017d878486eb6b143e55cb9b9f320091d46d` with the
+[stage-specific model setup](docs/INSTALLATION.md#configure-models-and-policy), or an equivalent staged implementation,
 including its scripts/dependencies and a rebuilt compatible engine. Configure
-`azure/gpt-6-astra` remotely; it is required in both stages. `azure/gpt-6-sol` is
-optional read-only advisory and never gates startup, tools or completion. Clear
-selected execution profiles; staged builds reject them rather than replace Astra.
+`azure/gpt-6.2-astra` for Builder and `azure/gpt-6.2-sol` for Integrator remotely.
+The optional read-only Astra 6.2 supervisor never gates startup, tools or completion. Clear
+selected execution profiles; staged builds reject them rather than replace either stage model.
 
 Builds, approval and continuation explicitly source trusted remote
 **`~/.bash_aliases`** in noninteractive Bash. Configure this there, outside any
@@ -261,7 +262,7 @@ the current V2 core.
 rejects them with guidance to report the question, options and blocker for user
 feedback. Rejection is not approval; there is no live browser runtime-answer
 channel. A user-clicked recommended-choice continuation is a separate, explicit
-same-stage follow-up. Sol may only read and update its own todos; its requests,
+same-stage follow-up. The supervisor may only read and update its own todos; its requests,
 errors, missing model, timeouts and block/fix advice never veto execution.
 
 The trusted runtime policy is `~/projects/Agent.md` or an absolute
@@ -272,7 +273,7 @@ and allowlist descriptions do not change current semantics: policy rules and
 CLI/account/region/infrastructure lists are advisory, not a shell allowlist, IAM
 or sandbox. `reviewTimeoutMs` bounds optional advice; `maxFixes` is parsed without
 a forced repair loop. Numeric `maxTokens` limits the executing actor's reported
-tokens per sweep, excluding Sol; `null` disables that cap. `runTimeoutMs` remains
+tokens per sweep, excluding the supervisor; `null` disables that cap. `runTimeoutMs` remains
 an execution deadline. Use provider quotas and OS/IAM isolation for hard limits.
 See [runtime policy](docs/SUPERVISED_BUILDS.md#runtime-policy).
 
@@ -286,8 +287,18 @@ this Rust web-server binary. Archived scripts are provenance, not deployed confi
 Builds (including continuations), repository saves, and optimization have **no overall supervisor runtime limit or UI attachment deadline**. The agent-output cap and retention policy below apply to ordinary builds and repository saves; optimization has separate reporting and retention rules described under [optimization](#optimization).
 
 The staged runner inside that supervisor still enforces the host policy's
-`runTimeoutMs` and any numeric executing-actor `maxTokens` budget; an outer
-keep-alive saying "no execution timeout" does not disable those inner limits.
+`runTimeoutMs` and any numeric executing-actor `maxTokens` budget; an older
+outer-supervisor keep-alive saying "no execution timeout" does not disable those inner limits.
+Current keep-alives explicitly distinguish the outer supervisor from runner/tool deadlines.
+
+If a runner summary says `outcome=aborted ... error=Run deadline exceeded`, the
+runner reports that its execution deadline expired; this is not an SSH-health
+diagnosis. The output panel explains this separately from SSH exit-255 recovery.
+Reconnecting cannot restart an aborted runner. Inspect partial work and retained
+session claims, and have the execution-host owner review the trusted policy's
+`runTimeoutMs` before any explicitly authorized new attempt. `usage=unresolved`
+means the reported token count is incomplete, not a token-cap error or a final
+billing total. See [runner deadline diagnostics](docs/SUPERVISED_BUILDS.md#diagnosing-a-runner-deadline-abort).
 
 The build adapter supplies supplemental OpenCode instructions without rewriting the saved snapshot. A single leading `# ` after optional indentation marks only that line completed; removing it reopens the requirement. `##` headings, inline hashes, and hashes in code blocks are not completion markers. The `/` editor shortcut preserves indentation and native undo; inside fenced code it types a normal slash. Use Alt+/ for literal slashes elsewhere. The remote adapter needs Bun or Node to merge these instructions into OpenCode configuration; the remote launcher must honor that configuration.
 
@@ -295,7 +306,7 @@ Snapshot text is sent as data over SSH stdin, never interpolated into shell code
 
 **Closing SSH, stdin EOF, closing the browser, and normal server shutdown do not cancel an uploaded build.** The supervisor ignores SIGHUP (no-hangup behavior), runs in its own session, and writes output to a private file rather than the SSH socket. Instead of a shared `nohup.out`, each run uses `<spec filename>.out`, for example `idea.md.out` or `idea.out` for an extensionless spec named `idea`. The full filename and separate run directories keep logs distinct across specs and repeat builds. SSH only tails that log. **Stop run** sends an explicit cancellation control byte after the snapshot; the supervisor kills the build's process group, including ordinary descendants. Normal process exit still ends the run. Stop cannot be guaranteed through a broken connection; an unconfirmed cancellation is reported as detached rather than cancelled.
 
-Every 60 seconds while the child process remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no execution timeout.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase over time. This reports process liveness, **not model progress**. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged.
+Every 60 seconds while the child process remains alive, the supervisor appends a message such as `[remote] keep-alive: build still running (60s elapsed); no supervisor deadline; runner/tool limits still apply.` The mode is `build`, `repository-save`, or `optimize`, and elapsed seconds increase over time. This reports process liveness, **not model progress**. The 10-second startup-readiness check, cleanup safety timers, SSH network keepalives, and individual provider/tool timeouts are unchanged.
 
 **Deployment:** the Rust backend embeds the supervisor and sends it over SSH. Rebuild and restart the actual backend launching your SSH runs, not just a backend or checkout on the execution VM. Already-running supervisors retain their original behavior, including any older watchdog deadline.
 
@@ -332,6 +343,10 @@ and approved Builder handoff for Integrators. Recovery also retrieves the separa
 stage result where required; it never infers approval from logs or starts integration.
 
 An SSH attachment exiting **255** does not establish that the remote build failed. It is shown as detached with remote completion unconfirmed; older cached logs may still contain `[failed (exit status: 255)]`. If **Load nohup output** also reports an SSH exit 255, inspect its error for connectivity, authentication, or host-key failures, restore access, and retry loading rather than starting another build. Cached output and unresolved-run guards are preserved. A successfully loaded remote status file containing `255` is different: it confirms that the remote command failed, and the UI keeps that failure visible.
+
+If progress and logs freeze after browser inactivity, returning to the tab or maximized output window, restoring the page, or reconnecting the network now restarts status reads and abandons obsolete in-flight polls. Read requests have a 60-second deadline; timed-out output polls retain cached logs, show connection unavailability, and retry. This does not cancel or relaunch remote work, retry mutations, or replace editor contents. See [idle-output diagnostics](docs/IDLE-OUTPUT-DEBUGGING.md) for the reproduction and validation coverage.
+
+“Implementation launch reserved durably” describes the Builder's handoff claim, not SSH health or implementation progress. The UI follows the reserved Integrator with read-only status checks even if its launch is temporarily `unknown`; it never retries the launch. Inside the Integrator, the handoff message instead identifies the current run. Missing or mismatched child responses preserve cached Builder logs and show a recovery error until the correct child can be loaded.
 
 If the associated remote run directory is missing, **Load nohup output** preserves available cached output but cannot recreate the log. Use **Browse retained runs** to list other private, spec-named logs in the configured remote workspace, then explicitly select a run by UUID and **log updated** timestamp. This requires Python 3.7+ on the remote host. The read-only snapshot is separate from the associated run: it does not relink local records, clear unresolved status, enable continuation/cancellation, or change session chat context. Another run may have used different instructions. **Return to associated output** restores the original view. Discovery excludes ambiguous legacy `output.log` files and unsafe storage; the reserved name `optimization` additionally requires matching initial-build metadata to avoid mixing optimizer logs with an ordinary spec. A bounded scan reports when its list is incomplete. Viewing logs never launches a build.
 
@@ -483,9 +498,9 @@ Each command runs under a Linux subreaper that cleans up detached descendants be
 Open **Settings** in the workspace header to select the AI model for session chat,
 trailing completions, and supported separate workflows such as repository saves
 and model-guided optimization. Staged builds, approval and continuations reject
-selected execution profiles and require remote `azure/gpt-6-astra`; optional Sol
-advice does not replace it. Clear the profile with **Reset to environment** and
-configure Astra on the execution host. One active profile is shared by everyone
+selected execution profiles. Clear the profile with **Reset to environment** and
+configure Astra 6.2 for Builder and Sol 6.2 for Integrator on the execution host.
+The optional read-only supervisor uses Astra 6.2. One active profile is shared by everyone
 using this server. Saving replaces that profile, persists across server restarts,
 and takes effect without restarting. Already-running requests and builds retain
 their admitted configuration. Voice settings remain independent.
@@ -502,16 +517,16 @@ their admitted configuration. Voice settings remain independent.
 OpenRouter API key and full model ID (including the publisher prefix, for example
 `openai/gpt-4.1-mini`), keep `https://openrouter.ai/api/v1` as the API base URL,
 and choose **Save settings**. A saved profile does not select the staged executing
-model: staged builds reject it rather than replacing Astra. The provider selector
-controls chat and supported profile-based workflows, not the staged runner's fixed
-model. **Reset to environment** is not an Azure opt-out; it clears the profile and
-staged builds still require remote Azure Astra configuration.
+model: staged builds reject it rather than replacing either stage model. The provider selector
+controls chat and supported profile-based workflows, not the staged runner's models.
+**Reset to environment** is not an Azure opt-out; it clears the profile and
+staged builds still require remote Azure configuration for both models.
 
 Model defaults are examples, not availability guarantees. Cloud endpoints require
 HTTPS. Saving validates configuration, not credentials, connectivity, model
 availability, or tool support. Profile-based agent workflows need a tool-capable
 model and a remote launcher that honors the supplied OpenCode configuration;
-staged builds instead need the required Astra configuration and runner contract.
+staged builds instead need the required stage models and runner contract.
 Remote runs with a saved profile also require Python 3 on the execution host.
 
 **Local inference:** obtain a compatible Hugging Face model and serve it on your
@@ -519,7 +534,7 @@ own hardware using an OpenAI-compatible runtime such as vLLM or llama.cpp. Setti
 does not download weights, start that runtime, or allocate hardware. The URL must
 use `localhost` or a loopback IP. It refers to the Rust server host for chat and
 completions, and the SSH execution host for supported profile-based workflows such
-as optimization, not the browser. It cannot replace Astra in staged builds.
+as optimization, not the browser. It cannot replace either staged build model.
 If those hosts differ, provide a reachable local service on each host. Hardware,
 model licensing/access, and inference-runtime installation remain your responsibility.
 
@@ -539,17 +554,18 @@ execution host and its tools: they run as the user and can access the credential
 Crashes or forced termination can leave private files requiring manual cleanup.
 The staged adapter rejects a selected profile rather than using it for model work.
 
-**Reset to environment** removes the active saved profile. Chat/completions then
-use the local Azure environment configuration described below; staged builds use
-required remote Astra and other workflows return to their separate remote defaults.
-Reset does not install or configure remote Astra, or unify those
+**Reset to environment** removes the active saved profile. Chat then uses remote
+Astra when SSH builds are enabled, otherwise the local provider resolution below.
+Completions still use local OpenCode or Azure environment configuration; staged builds use
+their required remote stage models and other workflows return to their separate remote defaults.
+Reset does not install or configure those models, or unify those
 independent host configurations or revoke provider credentials. A valid saved
 profile takes precedence over invalid text environment configuration at startup;
 without a saved profile, partial/invalid text configuration still fails startup.
 
 ### Trailing sentence-part completions
 
-Select any supported provider in **Settings** to enable both ghost text and session chat. Alternatively, configure Azure on the **local Rust server** as an environment fallback. Copy the template to a private `.env` in the repository root:
+Ghost text, and chat when SSH builds are disabled, automatically reuse a locally configured OpenCode provider/model when no text provider override is present; no session ID is required. You can also select any supported provider in **Settings**, or configure Azure on the **local Rust server**. Remote-build chat has separate precedence described under [session chat](#session-chat); local completion setup is not required for it. For an explicit local Azure override, copy the template to a private `.env` in the repository root:
 
 ```sh
 cp .env.example .env
@@ -558,7 +574,7 @@ chmod 600 .env
 
 Fill in your Azure endpoint, API key and deployment in `.env`, then start `./run.sh` (or `./run.sh --local` for the editor without remote builds). Restart an already-running server and reload the browser after changing environment settings. The Settings page does not require a restart. Startup reports whether chat and ghost text are enabled.
 
-The Rust server reads the nearest `.env` in its working directory or an ancestor, so this works with `run.sh` and with `cargo run` from `backend/`. To use a file elsewhere, set `SPEC_AI_ENV_FILE=/absolute/path/to/ai.env`. Only AI settings are consumed from this file; exported environment variables take precedence. You can also configure everything through exports:
+The Rust server uses `SPEC_AI_ENV_FILE` when set, otherwise the session agent's `KIBI_ENV_FILE`, otherwise the nearest `.env` in its working directory or an ancestor. This lets chat reuse the session agent's Azure environment without copying credentials, provided the server inherits `KIBI_ENV_FILE`. To explicitly use a different file, set `SPEC_AI_ENV_FILE=/absolute/path/to/ai.env`. Only AI settings are consumed from this file; exported environment variables take precedence, even when empty. An unreadable or malformed selected file reports an error rather than falling back to another file. You can also configure everything through exports:
 
 ```sh
 export AZURE_OPENAI_ENDPOINT="https://YOUR-RESOURCE.openai.azure.com/openai/v1"
@@ -567,9 +583,23 @@ export DEPLOYMENT_NAME="YOUR-DEPLOYMENT"
 ./run.sh
 ```
 
-If the installed `spec build` command already works, it may be using OpenCode's Azure configuration in `~/.config/opencode/opencode.jsonc`. Map `providers.azure.settings.resourceName` to `https://RESOURCE.openai.azure.com/openai/v1`, its `apiKey` to `AZURE_OPENAI_API_KEY`, and the selected Azure model's `modelID` (or model name when no override exists) to `DEPLOYMENT_NAME`. A value such as `{env:AZURE_OPENAI_API_KEY}` is a reference: use the actual credential from the OpenCode server environment, not that placeholder. The Rust server needs its own exports or private `.env`; credentials available to OpenCode are not automatically inherited by it.
+To reuse **local OpenCode's provider and model**, start normally:
 
-Use your configured deployment name (default `gpt-5.5`). A legacy resource-root endpoint instead requires `AZURE_OPENAI_API_VERSION`. Endpoints must use HTTPS. The text API does not return provider credentials to the browser; supply your own keys and do not commit them. Missing endpoint and key disables completions, while partial/invalid configuration fails startup.
+```sh
+./run.sh --local
+```
+
+The server resolves OpenCode configuration in its working directory. It chooses the explicitly configured default agent's model, then the configured `model`, then the latest valid model-picker entry in `$XDG_STATE_HOME/opencode/model.json` (default `~/.local/state/opencode/model.json`). It preserves provider/model aliases and reuses the existing credentials; no session ID, credential copy, or Settings save is needed. It does not scan session history or choose an arbitrary model from the provider catalog. Browser/desktop-only and unsaved UI selections are not available through this local CLI state.
+
+`SPEC_OPENCODE` optionally selects the installed executable (default `opencode`), for example `SPEC_OPENCODE=opencode-source`. Use the same local user, OpenCode installation, HOME/XDG directories, and provider environment as OpenCode. This is independent of SSH build agents. Discovery uses `opencode debug config` to resolve project/global JSONC and environment/file references. Only use trusted local projects: OpenCode's CLI may initialize or update its own database/project metadata and install configuration dependencies. Spec neither resumes a source conversation nor gives chat tools.
+
+For an optional exact-session override, export `SPEC_OPENCODE_SESSION_ID=ses_...` or inherit `OPENCODE_SESSION_ID`; the Spec-specific selector wins. Only this explicit mode asks `opencode db path` for the database, reads the selected session's directory/model metadata with a read-only connection, and resolves configuration in that session's directory. Older databases use the last user message's model fields, never conversation text. These selectors are launch exports, not AI dotenv entries.
+
+Supported session providers are API-key-authenticated **Azure, OpenAI, Anthropic, and OpenRouter**. The selected model's configured `id` alias becomes the API model/deployment. A resolved provider `options.apiKey` wins over its API auth entry in `$XDG_DATA_HOME/opencode/auth.json` (default `~/.local/share/opencode/auth.json`), then the provider's exported key (`AZURE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`). An exported `OPENCODE_AUTH_CONTENT` replaces the disk auth store. A single configured `provider.env` name replaces the default key variable; ambiguous multi-variable SDK authentication is not inferred. Azure also reuses `baseURL` or `resourceName` (including auth metadata or `AZURE_RESOURCE_NAME`) and `apiVersion`. OAuth, configured plugins, custom SDKs/providers, custom headers, and deployment/completions routing overrides are not translated: select a supported provider in workspace Settings instead. Credentials and raw CLI output are never returned to the browser or logged; configuration commands have 10-second and 1-MiB limits.
+
+Local provider precedence is **saved workspace Settings > optional bound OpenCode session > Azure dotenv/exports > automatic OpenCode discovery**. Explicit `SPEC_AI_ENV_FILE` or `KIBI_ENV_FILE` selectors suppress automatic discovery even when their files are empty. An invalid explicit session still fails startup unless saved Settings override it. Missing or unsupported automatic configuration instead leaves the editor/Settings usable with local text AI disabled and sanitized diagnostics. Settings displays the discovered local provider/model under **Server environment**, not the remote chat provider. Local discovery is a startup snapshot: restart Spec after changing local OpenCode's model, credentials, or configuration. Remote chat re-resolves execution-host configuration per request. Realtime voice remains separately configured.
+
+For manual Azure configuration, use your deployment name (default `gpt-5.5`). A legacy resource-root endpoint instead requires `AZURE_OPENAI_API_VERSION`. Endpoints must use HTTPS. The text API does not return provider credentials to the browser; do not commit them. Without manual configuration or a usable automatic provider, local chat/completions remain disabled; remote chat availability is independent. Partial/invalid manual configuration still fails startup.
 
 When configured, **Trailing completions** starts enabled and can be switched off in the editor. After 500 ms idle at a line's end, the browser sends up to 4,000 recent UTF-16 units (at most 16 KiB UTF-8) before the caret to the selected provider through the authenticated Rust API. This includes **unsaved text** and may incur provider costs. A muted suffix suggests one sentence part, capped at 160 characters and the first clause/sentence punctuation. **Tab** or **Accept part** inserts it; **Escape** dismisses until typing resumes. Selections, IME composition, and text after the caret on the same line suppress suggestions. Long ghost text is clipped at the pane edge; the Accept part button's tooltip shows the suffix. Suggestions are not saved or downloaded until accepted.
 
@@ -577,17 +607,23 @@ Accepting a part waits for your next edit before requesting another suggestion, 
 
 ### Session chat
 
-Click **Open session chat** near the output controls to open a separate browser window (allow popups for this site). Text chat uses the same selected server-side AI profile as trailing completions; disabling inline suggestions does not disable chat. Click **Ask** or press **Enter** to send; **Shift+Enter** inserts a new line.
+Click **Open session chat** near the output controls to open a separate browser window (allow popups for this site). No session ID is required. Chat provider precedence is **saved workspace Settings > remote build-host Astra when SSH builds are enabled > local provider resolution when SSH builds are disabled**. A saved profile remains an explicit override, but it also blocks staged builds; saving Settings is not a harmless fix for remote provider setup. Click **Ask** or press **Enter** to send; **Shift+Enter** inserts a new line.
+
+With SSH builds enabled and no saved profile, chat uses a dedicated, tool-free SSH helper to call the execution host's Azure provider. Chat remains pinned to `azure/gpt-6-astra` and uses its configured API model/deployment alias, independently of the staged build models, the default agent/model, or a recent model-picker entry. Local AI setup is not needed. The helper uses the build host's trusted aliases and engine selection, and reads literal JSONC using the staged runtime's nested V2 `providers.azure.api`/`request` and model `api.id` schema (plus supported V1 migration). It selects the native Azure API-key credential from the same engine database, then the provider's configured environment methods, then supported request/API keys. Legacy `auth.json` and `OPENCODE_AUTH_CONTENT` are not substitutes for the staged runtime's connection. Remote provider keys stay on the execution host; they are never copied to the local server/browser or persisted into workspace Settings.
+
+The helper discovers the engine's database path automatically with a private, bounded `db path` command when the build environment has no database override. That command may initialize the engine's database; the helper's credential lookup itself is read-only and never queries session history. No agent, build, or inference is launched by discovery. Remote chat currently supports direct Azure HTTPS Responses, with no redirects or ambient proxies. OAuth, custom SDKs/gateways, plugins, custom headers, unsupported routing, and nonempty policy lists fail closed rather than bypassing runtime restrictions. It does not expand arbitrary environment/file placeholders in V2 JSONC. Configure provider values using the staged runtime's supported connection/settings, not a separate chat profile.
+
+`GET /api/config` determines `chat` independently of `completion`, with no new capability fields or provider-source metadata. The remote availability probe checks configuration, not a live provider request; available results are cached for 30 seconds and unavailable results for 5 seconds. Availability is not proof of credentials, connectivity, or deployment access. Each answer re-resolves the remote host's configuration. On failure, fix Azure Astra configuration or SSH access on the build host, then return to the chat window to refresh availability; no session ID or Settings save is needed. There is **no silent local fallback** after remote failure. Inline completion provider resolution is unchanged, and disabling inline suggestions does not disable chat. The UI qualifies remote guidance with the saved Settings override because the capability response does not identify the active source.
 
 The window stays bound to its chosen filename, even when you select another editor tab. While the source workspace remains open, it uses that file's live buffer, including unsaved edits. If the source closes or is unavailable, it explicitly falls back to the saved file; drafts and conversation are not persisted. The current written spec is never presented as the immutable input to an older build.
 
 Before each question, chat reloads the file's latest associated nohup output without launching or cancelling a build. Failed reads block the question rather than silently using stale logs. Context priority is qualitative: current session output/status as execution evidence, written spec as intent, then prior conversation for continuity. A new run clears earlier conversation on the next question. Without a run, spec and general questions still work.
 
-Questions send up to the first **64 KiB of spec**, the last **64 KiB of available output**, and four prior question/answer pairs to the selected provider through the authenticated API. Truncation is disclosed; remote log retention limits still apply. Questions are capped at 8 KiB, answers at 16 KiB, and provider requests at 60 seconds, sharing the four-request concurrency limit with inline completions. AI answers are read-only, have no tools, and render as plain text. Keep sensitive information out of submitted specs/logs and verify important claims.
+Questions send up to the first **64 KiB of spec**, the last **64 KiB of available output**, and four prior question/answer pairs to the selected provider through the authenticated API. Truncation is disclosed; remote log retention limits still apply. Questions are capped at 8 KiB and answers at 16 KiB, sharing the four-request concurrency limit with inline completions. Local requests allow 60 seconds; remote requests have a 45-second provider deadline, a 60-second remote process deadline, and a 65-second total SSH deadline. Serialized remote input is capped at 2 MiB, upstream responses at 64 KiB, and SSH diagnostics are bounded and never returned verbatim. AI answers are read-only, have no tools, and render as plain text. Keep sensitive information out of submitted specs/logs and verify important claims.
 
 **Edit Agent.md** opens an inline editor for creating and saving that workspace file, with revision checks to prevent overwriting concurrent edits. See [chat editing](docs/chat-editing.md) for draft and reload behavior. Saving does not automatically install instructions into remote builds or AI conversations.
 
-**Inspect current context** previews the current spec/output, while **Inspect last answer input** shows the frozen snapshot used for the previous answer before provider context limits. Later output polling does not change that snapshot.
+**Inspect current context** previews the current spec/output, while **Inspect last answer input** shows the frozen snapshot used for the previous answer before provider context limits. Later output polling does not change that snapshot. This is a spec/log input snapshot, not an exact historical provider-configuration snapshot: remote host configuration is resolved anew for each question, and may differ from the configuration used by the build or an earlier answer.
 
 The separate **OpenAI voice conversation** mic button opens **OpenAI Realtime** voice input and audio responses. Set server-side `OPENAI_API_KEY` (optionally `OPENAI_REALTIME_MODEL`, default `gpt-realtime`), restart, and reload. Voice is independent of Azure text chat and requires microphone permission on HTTPS or localhost. See [voice setup and privacy](docs/realtime.md).
 

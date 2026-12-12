@@ -215,6 +215,12 @@ impl Completion {
             )?
             .ok_or("Invalid Azure profile")?;
             completion.profile = profile.clone();
+            if completion.responses && !profile.api_version.is_empty() {
+                completion
+                    .url
+                    .query_pairs_mut()
+                    .append_pair("api-version", &profile.api_version);
+            }
             return Ok(completion);
         }
         let (base, action) = match profile.provider.as_str() {
@@ -608,6 +614,20 @@ mod tests {
                 "https://azure.test/openai/v1/responses"
             );
         }
+    }
+
+    #[test]
+    fn azure_responses_profile_preserves_api_version_and_deployment() {
+        let mut profile = profile("azure");
+        profile.model = "session-deployment".into();
+        profile.api_version = "2025-04-01-preview".into();
+        let provider = Completion::from_profile(&profile).unwrap();
+        assert_eq!(provider.deployment, "session-deployment");
+        assert_eq!(
+            provider.url.as_str(),
+            "https://azure.test/openai/v1/responses?api-version=2025-04-01-preview"
+        );
+        assert!(provider.key.is_sensitive());
     }
 
     #[test]

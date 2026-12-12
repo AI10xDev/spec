@@ -10,7 +10,7 @@ import { FeatureReview } from "./feature-review"
 import { DeepResearch } from "./deep-research"
 import { BuildProgress } from "./progress"
 import { RunReport } from "./run-report"
-import { LaunchMode, HandoffStatus, ApprovalControls, pendingHandoff } from "./handoff"
+import { LaunchMode, HandoffStatus, ApprovalControls, needsHandoffRead } from "./handoff"
 import type { HandoffMode, Handoff } from "./handoff"
 import { Settings } from "./settings"
 import { PerformanceButton, PerformancePlaceholder } from "./performance-placeholder"
@@ -20,6 +20,8 @@ import { ActiveRuns } from "./active-runs"
 import { RecoveryNotice } from "./recovery-notice"
 import { OutputWindow } from "./output-window"
 import { OutputDownload } from "./output-download"
+import { readWithDeadline } from "./read-deadline"
+import { observeReadResume } from "./resume-reads"
 import "./style.css"
 import "./tab-order.css"
 
@@ -88,6 +90,7 @@ function App() {
   const [queuedBuilds, setQueuedBuilds] = useState<QueuedBuild[] | null>(null)
   const [queueError, setQueueError] = useState("")
   const [queueRefresh, setQueueRefresh] = useState(0)
+  const [readRefresh, setReadRefresh] = useState(0)
   const [performanceFocus, setPerformanceFocus] = useState<FocusedSpec | null>(null)
   const [activeRuns, setActiveRuns] = useState(false)
   const activeRunsButton = useRef<HTMLButtonElement>(null)
@@ -133,7 +136,7 @@ function App() {
   const canContinue = !!output && !historical && execution && !busy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && output.status === "completed" && !output.recoverable && output.continuable === true
   const canQueueFeedback = !!output && !historical && execution && !actionBusy && !queuedEditorForFile && !queuedFeedback[output.id] && !output.transportUnavailable && !stoppedIds.current.has(output.id) && output.continuable === true && (output.status === "running" || (output.status === "completed" && !output.recoverable))
   const message = output ? feedback[output.id] ?? "" : ""
-  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started")
+  const blockingRuns = Object.values(outputs).filter((item) => item.recoverable || needsHandoffRead(item.handoff))
   const pendingRuns = blockingRuns.map((item) => item.id).join(",")
   const queuedForFile = queuedEditorForFile || Object.values(queuedFeedback).some((item) => item.name === active)
   const canQueueBuild = !!queuedBuilds && !queueError && !!fileOutput?.recoverable && fileOutput.continuable && !stoppedIds.current.has(fileOutput.id)
@@ -162,7 +165,7 @@ function App() {
     if (output.status.includes("invalid or missing build result")) return "The Builder did not publish a valid report. Plan text in the logs cannot be approved. Check the execution host's staged runner and its result.json publication before starting a new Builder."
     if (output.status !== "completed") return "This Builder did not complete successfully and cannot be approved. Review the harness status and logs below."
     if (!output.report?.trim()) return "No validated Builder report is available. A plan in the logs is not enough. Refresh approval status; if the report is still missing, check the execution host's staged runner and its result.json publication."
-    if (output.approvable !== true) return "The server has not marked this Builder approvable. Refresh approval status. Approval requires the latest durable Builder report, an unchanged saved spec, the same execution host, and no pending queued build."
+    if (output.approvable !== true) return output.approval_blocker?.trim() || "The server has not marked this Builder approvable. Refresh approval status. Approval requires the latest durable Builder report, an unchanged saved spec, the same execution host, and no pending queued build."
     return null
   }
 
@@ -173,22 +176,25 @@ function App() {
       stoppedIds.current.add(id)
       setQueuedFeedback((items) => ({ ...items, ...(items[id] ? { [id]: { ...items[id], paused: "Stop requested. Queued feedback will not resume this run." } } : {}) }))
     }
-    const response = await fetch(`/api${path}`, {
-      method: body === undefined ? "GET" : method,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    })
-    if (!response.ok) {
-      const text = await response.text()
-      const message = (() => {
-        try { return (JSON.parse(text) as { error?: string }).error ?? text } catch { return text }
-      })()
-      throw Object.assign(new Error(message || `HTTP ${response.status}`), { status: response.status })
+    const request = async (signal?: AbortSignal): Promise<T> => {
+      const response = await fetch(`/api${path}`, {
+        method: body === undefined ? "GET" : method,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      })
+      if (!response.ok) {
+        const text = await response.text()
+        const message = (() => {
+          try { return (JSON.parse(text) as { error?: string }).error ?? text } catch { return text }
+        })()
+        throw Object.assign(new Error(message || `HTTP ${response.status}`), { status: response.status })
+      }
+      const result = await response.json()
+      if (typeof result?.queue_error === "string") setError(`Stop requested, but queued build revocation could not be confirmed: ${result.queue_error}. Check the saved build queue before leaving.`)
+      return result as T
     }
-    const result = await response.json()
-    if (typeof result?.queue_error === "string") setError(`Stop requested, but queued build revocation could not be confirmed: ${result.queue_error}. Check the saved build queue before leaving.`)
-    return result as T
+    return body === undefined ? readWithDeadline(request, signal) : request(signal)
   }
 
   function fail(error: unknown) {
@@ -250,16 +256,16 @@ function App() {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [connected, computeruseAvailable, token])
+  }, [connected, computeruseAvailable, token, readRefresh])
 
-  const refreshCapabilities = useEffectEvent(() => {
+  function refreshReads() {
+    setReadRefresh(value => value + 1)
     void refreshConfig().catch(() => { /* Retain capabilities on transient focus refresh failures. */ })
-  })
+  }
+  const refreshOnResume = useEffectEvent(refreshReads)
   useEffect(() => {
     if (!connected) return
-    const focus = () => refreshCapabilities()
-    window.addEventListener("focus", focus)
-    return () => window.removeEventListener("focus", focus)
+    return observeReadResume(window, refreshOnResume)
   }, [connected])
 
   useEffect(() => {
@@ -327,10 +333,27 @@ function App() {
   useEffect(() => {
     // Let an explicit disk read finish without a poll invalidating its result.
     let cancelled = false
+    const controller = new AbortController()
     const timers: ReturnType<typeof setTimeout>[] = []
-    async function poll(output: Output) {
+    async function poll(output: Output, unchangedSince = Date.now()) {
+      let linkedChild: string | undefined
       try {
-        const next = await api<Output>(`/runs/${output.id}`)
+        let next = await api<Output>(`/runs/${output.id}`, undefined, "GET", controller.signal)
+        if (cancelled) return
+        if (next.output !== output.output || next.status !== output.status) unchangedSince = Date.now()
+        // Attached SSH streams serve cached status, even if the remote Builder
+        // finished while its attachment stalled. Periodically use the same
+        // authoritative recovery as Refresh approval status, without relaunching
+        // work or treating a plan in the log as a completed, validated report.
+        if (next.stage === "builder" && next.status === "running" && next.recoverable && Date.now() - unchangedSince >= 30_000) {
+          unchangedSince = Date.now()
+          const recovered = await api<Output | null>(`/files/${encodeURIComponent(next.name)}/run/log`, undefined, "GET", controller.signal)
+          if (cancelled) return
+          // This endpoint reads the latest associated run. Never adopt another
+          // run's report/eligibility if that association changed during polling.
+          if (recovered?.id === next.id && recovered.name === next.name) next = recovered
+          unchangedSince = Date.now()
+        }
         if (cancelled) return
         setOutputs((items) => {
           const previous = items[next.name]
@@ -347,26 +370,29 @@ function App() {
             : next
           return { ...items, [next.name]: output }
         })
-        if (next.handoff?.child_id && next.handoff.status === "started") {
-          const child = await api<Output>(`/runs/${next.handoff.child_id}`)
-          if (cancelled || child.name !== next.name) return
+        if (next.handoff?.child_id) {
+          linkedChild = next.handoff.child_id
+          const child = await api<Output>(`/runs/${encodeURIComponent(linkedChild)}`, undefined, "GET", controller.signal)
+          if (cancelled) return
+          if (child.id !== linkedChild || child.name !== next.name) throw new Error("Linked run identity did not match")
+          setError(error => error.startsWith(`Could not read linked Integrator ${linkedChild}:`) ? "" : error)
           setOutputs((items) => items[next.name]?.id === next.id ? { ...items, [next.name]: child } : items)
-        } else if (next.recoverable || pendingHandoff(next.handoff)) timers.push(setTimeout(() => void poll(next), next.status === "running" ? 650 : 2500))
+        } else if (next.recoverable || needsHandoffRead(next.handoff)) timers.push(setTimeout(() => void poll(next, unchangedSince), next.status === "running" ? 650 : 2500))
       } catch (error) {
         if (cancelled) return
         setOutputs((items) => items[output.name]?.id === output.id
           ? { ...items, [output.name]: { ...items[output.name], transportUnavailable: true } }
           : items)
-        fail(error)
-        timers.push(setTimeout(() => void poll(output), 2500))
+        fail(linkedChild ? `Could not read linked Integrator ${linkedChild}: ${error instanceof Error ? error.message : String(error)}. Showing cached Builder output; status reads will retry without relaunching implementation.` : error)
+        timers.push(setTimeout(() => void poll(output, unchangedSince), 2500))
       }
     }
     // A background tab must not leave repository saving blocked by stale status.
     for (const item of Object.values(outputs)) {
-      if ((item.recoverable || pendingHandoff(item.handoff) || item.handoff?.status === "started") && loadingOutput?.id !== item.id) void poll(item)
+      if ((item.recoverable || needsHandoffRead(item.handoff)) && loadingOutput?.id !== item.id) void poll(item)
     }
-    return () => { cancelled = true; timers.forEach(clearTimeout) }
-  }, [pendingRuns, loadingOutput, token])
+    return () => { cancelled = true; controller.abort(); timers.forEach(clearTimeout) }
+  }, [pendingRuns, loadingOutput, token, readRefresh])
 
   const associateQueuedBuilds = useEffectEvent(async (items: QueuedBuild[], signal: AbortSignal) => {
     for (const item of items) {
@@ -403,7 +429,7 @@ function App() {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [connected, token, queueRefresh])
+  }, [connected, token, queueRefresh, readRefresh])
 
   const dispatchQueuedFeedback = useEffectEvent(() => {
     if (!connected || !execution || busy || submitting.current || settings || analytics) return
@@ -436,10 +462,11 @@ function App() {
   useEffect(() => {
     if (!connected || !execution || chatName || busy) return
     let cancelled = false
+    const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
-        const next = await api<Repository>("/repository")
+        const next = await api<Repository>("/repository", undefined, "GET", controller.signal)
         if (cancelled) return
         setRepository(next)
         setRepositoryError("")
@@ -452,8 +479,8 @@ function App() {
       if (!cancelled) timer = setTimeout(poll, 5000)
     }
     void poll()
-    return () => { cancelled = true; clearTimeout(timer) }
-  }, [connected, execution, busy, fileOutput?.id, fileOutput?.status, token])
+    return () => { cancelled = true; controller.abort(); clearTimeout(timer) }
+  }, [connected, execution, busy, fileOutput?.id, fileOutput?.status, token, readRefresh])
 
   async function recoverOutput(name: string, fromLog = false) {
     const previous = outputs[name]
@@ -756,8 +783,9 @@ function App() {
   async function loadHandoffChild(target: Output) {
     if (!target.handoff?.child_id) return
     try {
-      const child = await api<Output>(`/runs/${target.handoff.child_id}`)
+      const child = await api<Output>(`/runs/${encodeURIComponent(target.handoff.child_id)}`)
       if (child.name !== target.name || child.id !== target.handoff.child_id) throw new Error("Linked run identity did not match")
+      setError(error => error.startsWith(`Could not read linked Integrator ${child.id}:`) ? "" : error)
       setOutputs((items) => items[target.name]?.id === target.id ? { ...items, [target.name]: child } : items)
     } catch (error) { fail(`Linked launch is unavailable; do not retry automatically. ${error instanceof Error ? error.message : String(error)}`) }
   }
@@ -770,9 +798,9 @@ function App() {
     } catch (error) { fail(error) }
   }
 
-  async function approveRun() {
+  async function approveRun(view: Window | null) {
     if (!canApprove || !output || submitting.current) return
-    if (!window.confirm(`Approve the validated builder report for ${output.name} (${output.id}) and start a fresh integrator to implement it end-to-end? Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. No editor changes or feedback drafts are sent.`)) return
+    if (!view?.confirm(`Approve the validated builder report for ${output.name} (${output.id}) and start a fresh integrator to implement it end-to-end? Tools are automatically approved once per correlated request, with no persistent grants. SPEC_BUILD_AUTO=1 is not authorization. Runtime questions require user input. Tools can modify remote files, execute commands, access the network, and incur provider costs. No editor changes or feedback drafts are sent.`)) return
     const target = output
     submitting.current = true
     setBusy(true)
@@ -958,7 +986,7 @@ function App() {
               }}>Save repo changes</button>}
             </div>}
           </section>
-          <OutputWindow>{(windowControl, detached) => <section className="output-pane" aria-label="Output and logs pane">
+          <OutputWindow onResume={refreshReads}>{(windowControl, detached) => <section className="output-pane" aria-label="Output and logs pane">
             <div className="pane-heading"><div><span className="eyebrow">02 / OUTPUT</span><h2>Output & logs</h2></div><div className="output-window-actions"><span className="badge">{output?.stage === "builder" ? "Builder / " : output?.stage === "integrator" ? "Integrator / " : ""}{output?.transportUnavailable ? `${output.status} (connection unavailable)` : output?.status ?? "Idle"}</span>{windowControl}</div></div>
             {detached && <>
               <p className="hint">Keep the workspace open for live output and queued follow-ups. This window follows the selected file. Close this window to restore the panel.</p>
@@ -994,7 +1022,7 @@ function App() {
             {!historical && output?.continuable && <BuildProgress key={output.id} output={output} />}
             {output && <RunReport output={output} />}
             {output && <HandoffStatus handoff={output.handoff} disabled={busy || !execution} readOnly={!!historical} onPause={() => void pauseHandoff(output)} onChild={() => void loadHandoffChild(output)} />}
-            {!historical && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={() => void approveRun()} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
+            {!historical && output?.stage === "builder" && <ApprovalControls blocker={approvalBlocker} status={output.status} recoverable={output.recoverable} disabled={busy || !!loadingOutput || !execution} adaptive={output.handoff?.mode === "adaptive"} onApprove={approveRun} onRefresh={() => { setQueueRefresh((value) => value + 1); void recoverOutput(output.name, true) }} />}
             {output && <RecoveryNotice output={output} />}
             {output?.truncated && <p className="hint">Older output was truncated; showing the latest 256 KiB.</p>}
             <pre ref={log} className="output" aria-label="Run output">{output ? <LogOutput value={output.output} /> : (execution ? "Remote spec build is ready.\n\nSave & run sends the saved snapshot over SSH. The web server stays local. Remote output and logs appear here.\n\nEach file has its own output view." : "Remote execution is disabled.\n\nSet SPEC_SSH_TARGET (user@host) and SPEC_SSH_WORKSPACE (absolute remote build directory) on the local Rust server, then restart it. Optionally set SPEC_SSH_KEY to a local private-key path. The remote shell must define spec in ~/.bash_aliases or PATH.\n\nEditing and saving work without a model or credentials.")}</pre>

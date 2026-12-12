@@ -75,7 +75,7 @@ while kill -0 "$pid" 2>/dev/null; do
     fi
     if (( SECONDS >= next_keep_alive )); then
         # Bypass the capped agent pipe without blocking cancellation on its readers.
-        printf '\n[remote] keep-alive: %s still running (%ss elapsed); no execution timeout.\n' "$mode" "$SECONDS" >> "$directory/$3"
+        printf '\n[remote] keep-alive: %s still running (%ss elapsed); no supervisor deadline; runner/tool limits still apply.\n' "$mode" "$SECONDS" >> "$directory/$3"
         next_keep_alive=$((SECONDS + keep_alive_interval))
     fi
     sleep 0.1

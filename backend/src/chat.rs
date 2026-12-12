@@ -110,12 +110,18 @@ pub async fn chat(State(app): State<App>, Json(mut input): Json<Input>) -> Resul
             ));
         }
     }
-    let provider = app.ai_completion().ok_or_else(|| {
-        Error(
+    let provider = app.settings.completion().or_else(|| {
+        app.remote
+            .is_none()
+            .then(|| app.completion.clone())
+            .flatten()
+    });
+    if provider.is_none() && app.remote.is_none() {
+        return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "AI chat is not configured".into(),
-        )
-    })?;
+        ));
+    }
 
     let mut end = input.spec.len().min(MAX_CONTEXT);
     while !input.spec.is_char_boundary(end) {
@@ -148,11 +154,25 @@ pub async fn chat(State(app): State<App>, Json(mut input): Json<Input>) -> Resul
     });
     let mut messages = vec![json!({"role": "user", "content": context.to_string()})];
     messages.extend(input.messages.iter().map(|m| json!(m)));
-    let answer = provider
-        .answer(PROMPT, &messages, 4096, Some(Duration::from_secs(60)))
-        .await?
-        .filter(|text| !text.trim().is_empty() && text.len() <= MAX_ANSWER)
-        .ok_or_else(provider_error)?;
+    let answer = if let Some(provider) = provider {
+        provider
+            .answer(PROMPT, &messages, 4096, Some(Duration::from_secs(60)))
+            .await?
+    } else {
+        let _permit = app.settings.slots.try_acquire().map_err(|_| {
+            Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Completion concurrency limit reached; try again shortly".into(),
+            )
+        })?;
+        Some(
+            app.remote_chat
+                .answer(app.remote.as_ref().unwrap(), PROMPT, &messages)
+                .await?,
+        )
+    }
+    .filter(|text| !text.trim().is_empty() && text.len() <= MAX_ANSWER)
+    .ok_or_else(provider_error)?;
     Ok(Json(Output {
         answer,
         context_truncated,

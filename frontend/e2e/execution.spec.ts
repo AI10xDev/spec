@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test"
 import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -66,6 +66,22 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
       process.exit(0)
     }, 50)
     setTimeout(() => process.exit(2), 15_000)
+  } else if (content.startsWith("DEADLINE\\n") && stage === "integrator") {
+    process.stdout.write('[runner ses_deadlinefixture] "Integrator outcome=aborted reportedTokens=174922 usage=unresolved error=Run deadline exceeded"\\n')
+    process.exitCode = 1
+  } else if (content.startsWith("STREAM-") && stage === "integrator") {
+    // Replay the runner's settled step text and terminal summary, not provider SSE or engine tool events.
+    const session = fs.readFileSync(process.env.SPEC_BUILD_SESSION_FILE, "utf8").trim()
+    const handoff = JSON.parse(fs.readFileSync(process.env.SPEC_BUILD_HANDOFF_FILE, "utf8"))
+    process.stdout.write("\\n[Integrator " + session + "]\\nRead completed: " + handoff.stage + " handoff.\\n")
+    // Messages after normalization of {error:{code,message}} and a detail-free error event, respectively.
+    const contextLimit = content.startsWith("STREAM-CONTEXT\\n")
+    const message = contextLimit ? "context_length_exceeded: Prompt too long" : content.startsWith("STREAM-AZURE\\n") ? "rate_limit_exceeded: Try later" : "OpenAI Responses stream error"
+    const failure = "Integrator (azure/gpt-6.2-sol) failed: " + JSON.stringify({ type: "unknown", message })
+    process.stdout.write("\\n[runner " + session + "] " + JSON.stringify("Integrator outcome=aborted reportedTokens=128 usage=unresolved error=" + failure) + "\\n")
+    const summary = "[spec-supervisor] " + failure
+    process.stderr.write(contextLimit ? "\\x1b[31m" + summary + "\\x1b[0m\\r\\n" : summary + "\\n")
+    process.exitCode = 1
   } else if (content.startsWith("PROGRESS\\n") && ${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}) {
     const child = require("node:child_process").spawn("bun", [${JSON.stringify(process.env.SPEC_E2E_PROGRESS_PRODUCER ?? "")}, ${JSON.stringify(path.join(directory, "progress-phase"))}], { stdio: ["ignore", "pipe", "inherit"] })
     let previous = ""
@@ -106,6 +122,24 @@ fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\
   const ssh = path.join(directory, "ssh-fixture")
   await writeFile(ssh, `#!/bin/bash
 export HOME=${quote(directory)}
+# Opt-in transport fault for the idle/reconnect test only. The actual detached
+# supervisor still runs; kill only its SSH attachment and report OpenSSH's 255.
+if [[ -f "$HOME/probe-transport" && \${!#} == *'# SSH attachment:'* ]]; then
+  /bin/bash -c "\${!#}" <&0 &
+  attachment=$!
+  while kill -0 "$attachment" 2>/dev/null; do
+    if [[ -f "$HOME/probe-disconnect" ]]; then
+      kill -TERM "$attachment" 2>/dev/null || true
+      wait "$attachment" || true
+      printf 'client_loop: send disconnect: Broken pipe\\n' >&2
+      : > "$HOME/probe-disconnected"
+      exit 255
+    fi
+    sleep 0.05
+  done
+  wait "$attachment"
+  exit $?
+fi
 exec /bin/bash -c "\${!#}"
 `)
   await chmod(ssh, 0o700)
@@ -170,6 +204,69 @@ test.afterAll(async () => {
     }
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("main workspace recovers progress and logs after offline idle and an SSH broken pipe", async ({ page }) => {
+  await writeFile(path.join(directory, "probe-transport"), "")
+  await writeFile(path.join(directory, "progress-phase"), "0")
+  const launchesBefore = await readFile(path.join(directory, "launches"), "utf8").catch(() => "")
+  const errors: string[] = []
+  page.on("pageerror", error => errors.push(error.message))
+  const writes: string[] = []
+  page.on("request", request => {
+    if (request.url().includes("/api/") && request.method() !== "GET") writes.push(new URL(request.url()).pathname)
+  })
+  try {
+    await page.goto(url)
+    await page.getByRole("textbox", { name: "New filename" }).fill("idle-ssh.md")
+    await page.getByRole("button", { name: "Create file" }).click()
+    const editor = page.getByRole("textbox", { name: "Edit idle-ssh.md", exact: true })
+    const content = "PROGRESS\nKeep running while the browser and SSH attachment disconnect."
+    await editor.fill(content)
+    await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+    page.once("dialog", dialog => dialog.accept())
+    await page.getByRole("button", { name: "Save & run" }).click()
+    await expect(page.getByLabel("Run output")).toContainText("fixture stdout")
+    const before = writes.length
+    await page.getByRole("textbox", { name: "Feedback to build session" }).fill("Unsent feedback survives reconnect")
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true })
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    await page.context().setOffline(true)
+    await writeFile(path.join(directory, "probe-disconnect"), "")
+    await expect.poll(() => readFile(path.join(directory, "probe-disconnected"), "utf8").then(() => true).catch(() => false)).toBe(true)
+    // The supervisor must continue writing while neither browser nor original
+    // SSH attachment can deliver output.
+    await writeFile(path.join(directory, "progress-phase"), "1")
+    const runs = path.join(directory, "remote-project", ".spec-runs")
+    await expect.poll(async () => {
+      const logs = await Promise.all((await readdir(runs)).filter(name => name.startsWith("run-")).map(name =>
+        readFile(path.join(runs, name, "idle-ssh.md.out"), "utf8").catch(() => "")))
+      return logs.some(log => log.includes("Verify"))
+    }).toBe(true)
+    await page.context().setOffline(false)
+    await page.evaluate(() => {
+      delete (document as unknown as { hidden?: boolean }).hidden
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    const progress = page.getByRole("region", { name: "Build progress for idle-ssh.md", exact: true }).getByRole("progressbar")
+    await expect(progress).toHaveAttribute("aria-valuenow", "33")
+    await expect(page.getByLabel("Run output")).toContainText("Verify")
+    await expect(page.getByRole("textbox", { name: "Feedback to build session" })).toHaveValue("Unsent feedback survives reconnect")
+    await expect(editor).toHaveValue(content)
+    await writeFile(path.join(directory, "progress-phase"), "3")
+    await expect(page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")).toHaveText("Builder / completed", { timeout: 10_000 })
+    expect(writes.slice(before)).toEqual([])
+    const launches = await readFile(path.join(directory, "launches"), "utf8")
+    expect(launches).toBe(launchesBefore + "launch\n")
+    expect(errors).toEqual([])
+  } finally {
+    await page.context().setOffline(false)
+    await writeFile(path.join(directory, "progress-phase"), "3")
+    for (const name of ["probe-transport", "probe-disconnect", "probe-disconnected"]) await rm(path.join(directory, name), { force: true })
   }
 })
 
@@ -416,6 +513,104 @@ test("validated builder approval starts a fresh integrator and continuation reta
   expect(errors).toEqual([])
 })
 
+test("runner deadline abort remains a failed Integrator after reload, not an SSH reconnect or launch", async ({ page }) => {
+  const launchesBefore = await readFile(path.join(directory, "launches"), "utf8").catch(() => "")
+  await page.goto(url)
+  await page.getByRole("textbox", { name: "New filename" }).fill("deadline.md")
+  await page.getByRole("button", { name: "Create file" }).click()
+  await page.getByRole("textbox", { name: "Edit deadline.md", exact: true }).fill("DEADLINE\nExercise runner deadline diagnostics without a provider call.")
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+  page.once("dialog", dialog => dialog.accept())
+  await page.getByRole("button", { name: "Save & run" }).click()
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeEnabled()
+  page.once("dialog", dialog => dialog.accept())
+  await approve.click()
+  const pane = page.getByRole("region", { name: "Output and logs pane" })
+  await expect(pane.locator(".badge")).toHaveText("Integrator / failed (exit status: 1)")
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("runTimeoutMs")
+  await expect(page.getByLabel("Run output")).toContainText("Run deadline exceeded")
+  await expect(page.getByRole("button", { name: "Use recommended & continue", exact: true })).toBeDisabled()
+  const writes: string[] = []
+  page.on("request", request => {
+    if (request.url().includes("/api/") && request.method() !== "GET") writes.push(new URL(request.url()).pathname)
+  })
+  await page.reload()
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("Integrator runner reports an execution-deadline abort")
+  await page.getByRole("button", { name: "Load nohup output", exact: true }).click()
+  await expect(pane.locator(".badge")).toHaveText("Integrator / failed (exit status: 1)")
+  await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("not a token-limit error")
+  expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(launchesBefore + "launch\nlaunch\n")
+  expect(writes).toEqual([])
+})
+
+for (const [scenario, reason, expectedHint] of [
+  ["azure", "rate_limit_exceeded: Try later", "rate_limit_exceeded"],
+  ["empty", "OpenAI Responses stream error", "without a provider error code"],
+  ["context", "context_length_exceeded: Prompt too long", "Reduce the request context"],
+]) {
+  test(`approved Integrator stream failure after a read: ${scenario} runner output survives recovery without retry`, async ({ page }) => {
+    const name = `stream-${scenario}.md`
+    await page.goto(url)
+    await page.getByRole("textbox", { name: "New filename" }).fill(name)
+    await page.getByRole("button", { name: "Create file" }).click()
+    await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill(`STREAM-${scenario.toUpperCase()}\nRead the approved handoff.`)
+    await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+    page.once("dialog", dialog => dialog.accept())
+    await page.getByRole("button", { name: "Save & run" }).click()
+    const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+    await expect(approve).toBeEnabled()
+    const launches = path.join(directory, "launches")
+    const beforeApproval = await readFile(launches, "utf8")
+    const writes: string[] = []
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname
+      if (pathname.startsWith("/api/runs") && request.method() !== "GET") writes.push(pathname)
+    })
+    page.once("dialog", dialog => dialog.accept())
+    await approve.click()
+    const badge = page.getByRole("region", { name: "Output and logs pane" }).locator(".badge")
+    const output = page.getByLabel("Run output", { exact: true })
+    const supervisorError = `[spec-supervisor] Integrator (azure/gpt-6.2-sol) failed: ${JSON.stringify({ type: "unknown", message: reason })}`
+    const guidance = page.getByRole("region", { name: "Integrator failure guidance" })
+    await expect(badge).toHaveText("Integrator / failed (exit status: 1)")
+    await expect(output).toBeVisible()
+    await expect(output).toContainText(/Read completed: builder handoff\.[\s\S]*Integrator outcome=aborted/)
+    await expect(output).toContainText(supervisorError)
+    await expect(guidance).toContainText(expectedHint)
+    await expect(approve).toBeHidden()
+
+    await page.reload()
+    await page.getByRole("button", { name: "Load nohup output", exact: true }).click()
+    await expect(page.getByRole("status")).toHaveText(`Loaded ${name}.out`)
+    await expect(badge).toHaveText("Integrator / failed (exit status: 1)")
+    await expect(output).toContainText(supervisorError)
+    await expect(guidance).toContainText(expectedHint)
+    await expect(approve).toBeHidden()
+    // Leave the live worker and browser time for a scheduling tick after terminal recovery.
+    await page.waitForTimeout(2300)
+    expect(writes).toEqual([expect.stringMatching(/^\/api\/runs\/[^/]+\/approve$/)])
+    expect(await readFile(launches, "utf8")).toBe(beforeApproval + "launch\n")
+    if (scenario === "context") {
+      const revision = "Check one greeting."
+      await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill(revision)
+      await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+      page.once("dialog", dialog => dialog.accept())
+      await page.getByRole("button", { name: "Save & run" }).click()
+      await expect(page.getByRole("region", { name: "Builder report", exact: true })).toContainText(revision)
+      await expect(approve).toBeEnabled()
+      page.once("dialog", dialog => dialog.accept())
+      await approve.click()
+      await expect(badge).toHaveText("Integrator / completed")
+      await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toContainText(revision)
+      await expect(guidance).toBeHidden()
+      expect(writes).toEqual([expect.stringMatching(/\/approve$/), "/api/runs", expect.stringMatching(/\/approve$/)])
+      expect(writes[2]).not.toBe(writes[0])
+      expect(await readFile(launches, "utf8")).toBe(beforeApproval + "launch\nlaunch\nlaunch\n")
+    }
+  })
+}
+
 test("adaptive browser run reaches a fresh Integrator through the real server worker without approve requests", async ({ page }) => {
   const writes: string[] = []
   const dialogs: string[] = []
@@ -431,6 +626,8 @@ test("adaptive browser run reaches a fresh Integrator through the real server wo
   await page.getByRole("button", { name: "Save & run" }).click()
   const parent = await (await started).json() as { id: string }
   await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toContainText(snapshot, { timeout: 15000 })
+  await expect(page.getByLabel("Implementation handoff status")).toContainText("This is the linked Integrator")
+  await expect(page.getByLabel("Implementation handoff status")).not.toContainText("reserved durably")
   const ticket = JSON.parse(await readFile(path.join(workspace, ".spec-output", `handoff-${parent.id}`), "utf8"))
   expect(ticket.authorization).toBe("adaptive")
   const childDir = path.join(directory, "remote-project", ".spec-runs", `run-${ticket.child_id}`)

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
     value = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(value)
     return value
