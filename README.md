@@ -143,12 +143,12 @@ folder of ordinary text files, not nested folders or links to files elsewhere.
 
 Skip this section if you only want to write and organize specs.
 
-**Spec includes the staged coding-workflow runner source, but not the executable
-AI coding engine.** The maintained source under [`session/`](session/README.md)
-defines the workflow launcher, stages and tests; its accompanying
-[MIT license](session/LICENSE) and source documentation record its provenance.
-The compatible engine binary, provider credentials and host policy remain separate
-and must be installed on the trusted execution host.
+**Spec includes the staged coding workflow:** Builder exploration/planning,
+Integrator implementation, the optional read-only Supervisor, and their workflow
+runner source. The maintained source under [`session/`](session/README.md)
+includes tests and an MIT license, with its source provenance documented there.
+The host still needs a compatible executable runtime and provider configuration;
+Spec does not install or deploy these to your execution host.
 
 Coding runs use SSH, a secure connection to another Linux machine where your
 project and coding engine are already installed. You may need help from whoever
@@ -157,7 +157,7 @@ manages your team's development server.
 Before continuing, you or that person must:
 
 1. Put a checkout of your project on a trusted development server, with its dependencies and tests ready. Use a separate branch for the task.
-2. Explicitly install OpenCode from [AI10x/opencode-fork](https://github.com/AI10x/opencode-fork) `main` commit `e60a017d878486eb6b143e55cb9b9f320091d46d` with the [stage-specific model setup](docs/INSTALLATION.md#configure-models-and-policy), or an equivalent staged implementation, with Bun and a rebuilt compatible engine. Builder uses Astra 6.2 and Integrator uses Sol 6.2. An optional read-only Astra 6.2 supervisor advises but never approves.
+2. Use Spec's [included staged coding workflow and runner source](session/README.md). The workflow already defines the Builder, Integrator and optional read-only Supervisor roles; configure compatible runtime and provider access on the trusted execution host.
 3. Follow the [staged execution-host setup](docs/SUPERVISED_BUILDS.md#execution-host-setup). In trusted remote `~/.bash_aliases`, export `SPEC_WORKFLOW_RUNNER=/absolute/path/to/script/run-spec.sh` pointing to an executable. The adapter requires `--workflow-version` to print exactly `spec-workflow-v1` plus a newline, then invokes that runner directly. There is no legacy `spec build` fallback for builds or continuations. Install the trusted runtime `~/projects/Agent.md` separately; the repo's `Agent.md` is only a snapshot, not deployed policy.
 4. Connect over SSH once, verify the server's identity through a trusted channel, and confirm you can sign in. The app cannot stop to ask for a password or key passphrase; use an SSH agent for an encrypted key.
 
