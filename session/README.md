@@ -6,6 +6,20 @@ Integrator stage and handles same-session continuation. `spec-session.ts` is the
 separate persistent inbox runner for the Specific editor; a supervised build
 rejects an inbox rather than silently switching modes.
 
+## Included source and provenance
+
+This directory is the maintained workflow source included with Spec: it contains
+the runner, staged supervisor, inbox implementation, pacing patch, tests and
+MIT license. The source establishes the workflow contract and is safe to review,
+but it is not a bundled executable coding engine. Spec does not deploy or build
+the engine from this repository.
+
+The runner source is derived from the AI10x/opencode-fork integration and records
+its upstream fork and base-revision provenance in the [source-and-tests
+section](#source-and-tests). Historical captured files are kept separately under
+[`archive/opencode/`](../archive/opencode/); they are inert reference material,
+not active runtime source.
+
 ## Use on an execution host
 
 Install Bun and a V2-compatible OpenCode engine, and configure the execution

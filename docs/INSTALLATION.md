@@ -212,8 +212,9 @@ or bring generated code back automatically.
 
 ### Install The External Runner
 
-Spec includes the [session runner source](../session/README.md), but the engine
-is separate. The host owner must explicitly install
+Spec includes the maintained [session runner source](../session/README.md),
+including workflow scripts, tests, licensing and source provenance, but the
+engine is separate. The host owner must explicitly install
 [`AI10x/opencode-fork`](https://github.com/AI10x/opencode-fork) from `main` commit
 `e60a017d878486eb6b143e55cb9b9f320091d46d`, or an equivalent staged implementation.
 This is a **different repository from Spec**. Neither this Rust binary nor a

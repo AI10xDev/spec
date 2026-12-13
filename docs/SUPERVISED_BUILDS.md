@@ -195,7 +195,8 @@ The host owner must explicitly install OpenCode from
 [stage-specific models](INSTALLATION.md#configure-models-and-policy), or an equivalent
 staged implementation with the same role assignments.
 Rebuild the V2-capable engine on the execution host. For the runner, use the
-[session source included with Spec](../session/README.md) and Bun, or install a
+[maintained session and workflow source included with Spec](../session/README.md),
+which includes source provenance and tests, and Bun, or install a
 compatible staged runner from the engine checkout. Copying only `run-spec.sh` is
 insufficient. Set `SPEC_OPENCODE` to the absolute compiled engine path.
 The [installation walkthrough](INSTALLATION.md#install-the-external-runner) covers

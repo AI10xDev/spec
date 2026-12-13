@@ -143,10 +143,16 @@ folder of ordinary text files, not nested folders or links to files elsewhere.
 
 Skip this section if you only want to write and organize specs.
 
-**Installing this app does not install the AI coding engine.** Coding runs use
-SSH, a secure connection to another Linux machine where your project and coding
-engine are already installed. You may need help from whoever manages your team's
-development server.
+**Spec includes the staged coding-workflow runner source, but not the executable
+AI coding engine.** The maintained source under [`session/`](session/README.md)
+defines the workflow launcher, stages and tests; its accompanying
+[MIT license](session/LICENSE) and source documentation record its provenance.
+The compatible engine binary, provider credentials and host policy remain separate
+and must be installed on the trusted execution host.
+
+Coding runs use SSH, a secure connection to another Linux machine where your
+project and coding engine are already installed. You may need help from whoever
+manages your team's development server.
 
 Before continuing, you or that person must:
 

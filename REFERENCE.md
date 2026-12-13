@@ -4,6 +4,12 @@ A local-first **Rust backend + Vite / React / TypeScript frontend** for writing 
 
 This is a source-derived web rewrite of [AI10xDev/specific](https://github.com/AI10xDev/specific), the project behind the development machine's `spec` shell command. “Rust++” was clarified to mean Rust, not a separate language or C++ requirement. The HTTP backend is Rust; optional staged builds delegate over SSH directly to a capability-checked OpenCode runner configured by `SPEC_WORKFLOW_RUNNER`. OpenCode is an **optional external execution engine**, not a Rust reimplementation of the model/provider stack.
 
+Spec includes the maintained staged **workflow runner source** under
+[`session/`](session/), together with its tests and MIT license. It also records
+the runner and engine source provenance. Spec does not include an engine binary,
+provider credentials, deployed host policy or model runtime; those remain an
+explicit execution-host installation.
+
 ## Latest release: v0.1.15
 
 [Spec v0.1.15](https://github.com/AI10xDev/spec/releases/tag/v0.1.15) adds keyword-ranked chronological build-memory retrieval, manual private Azure Blob backups of saved specs, and clearer provider settings. Uploads are bound to the confirmed destination; memory reports remain unverified claims. The release includes practical installation and workflow guides. See the [release notes](docs/releases/v0.1.15.md) for scope, validation, and upgrade instructions.
