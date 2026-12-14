@@ -20,6 +20,31 @@ pub(super) struct Task {
     pub base: String,
 }
 
+pub(super) struct RepositoryAdmission {
+    configured: String,
+    pinned_source: String,
+    checkout: String,
+}
+
+impl RepositoryAdmission {
+    // A mismatched fingerprint does not establish completion or prove physical
+    // separation (an SSH alias or key might have changed). The pinned source's
+    // canonical lease and launcher registry still check the actual worktree.
+    // Only detached ordinary builds are eligible for this local exception.
+    pub fn ignores(&self, job: &Job) -> bool {
+        job.recover
+            && !job.attached
+            && !job.dirty
+            && job.persistence_error.is_none()
+            && job.isolated.is_none()
+            && !job.repository_save
+            && !job.optimization
+            && job.remote_identity != self.configured
+            && job.remote_identity != self.pinned_source
+            && job.remote_identity != self.checkout
+    }
+}
+
 impl Isolated {
     pub fn new(source: &Remote) -> Self {
         Self {
@@ -86,6 +111,17 @@ impl Isolated {
             self.checkout_id
         );
         Ok(remote)
+    }
+
+    pub fn repository_admission(&self, configured: &Remote) -> Option<RepositoryAdmission> {
+        self.repository_url.as_ref()?;
+        let source = self.source(configured).ok()?;
+        let checkout = self.resolve(configured).ok()?;
+        Some(RepositoryAdmission {
+            configured: configured.identity(),
+            pinned_source: source.identity(),
+            checkout: checkout.identity(),
+        })
     }
 }
 

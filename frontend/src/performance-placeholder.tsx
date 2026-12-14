@@ -5,9 +5,8 @@ import { maintenanceRequest, hasUncertainMaintenanceOperation, markMaintenanceUn
 import type { Milestone } from "./maintenance-publication"
 import { RecursivePerformance } from "./recursive-performance"
 import type { RecursiveBatch, FocusedSpec } from "./recursive-performance"
-import { LogOutput } from "./highlighting"
-import { RecoveryNotice } from "./recovery-notice"
-import type { Output } from "./tabs"
+import { RecursiveCycleOutput } from "./recursive-cycle-output"
+import type { CycleOutput, CycleWait } from "./recursive-cycle-output"
 
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>
 export type MaintenanceSession = {
@@ -17,24 +16,9 @@ export type MaintenanceSession = {
   cycle: { id: string; mode: string } | null; last_run: string | null; report: string | null
   batch?: RecursiveBatch | null
 }
-type CycleOutput = Output & { commit?: boolean }
-export type MaintenanceView = { session: MaintenanceSession | null; source: string | null; publication: string; usage: null; milestone?: Milestone | null; cycle_output?: CycleOutput[] | null }
-
-function RecursiveCycleOutput({ runs, report }: { runs?: CycleOutput[] | null; report: string | null }) {
-  return <section aria-label="Recursive cycle output" className="recursive-cycle-output">
-    <h3>Cycle output</h3>
-    {runs?.map(run => {
-      const stage = run.commit ? "Local commit" : run.stage === "integrator" ? "Integrator" : "Builder"
-      return <div key={run.id}>
-        <h4>{stage} · {run.status}</h4>
-        <RecoveryNotice output={run} />
-        {run.truncated && <p>Showing the latest 32 KiB of output.</p>}
-        <pre className="output" aria-label={`${stage} output`} tabIndex={0}><LogOutput value={run.output} /></pre>
-      </div>
-    })}
-    {!runs?.length && <p>No cycle output yet.</p>}
-    {report && <details><summary>Last cycle report — unverified</summary><pre>{report}</pre></details>}
-  </section>
+export type MaintenanceView = {
+  session: MaintenanceSession | null; source: string | null; publication: string; usage: null; milestone?: Milestone | null
+  cycle_output?: CycleOutput[] | null; cycle_wait?: CycleWait | null; skipped_unresolved_runs?: number
 }
 
 export function PerformanceButton({ buttonRef, open, disabled, onClick }: {
@@ -156,9 +140,9 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
   const canEnable = !!view?.source && !!session
   if (session?.batch && view) return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose() } }}>
     <div className="maintenance-heading"><h2 id="performance-heading">Performance</h2><button ref={close} onClick={onClose}>Close Performance</button></div>
-    <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} readError={error} onView={next => { sequence.current++; setView(next) }} />
-    <p>{session.reason}</p>
-    <RecursiveCycleOutput runs={view.cycle_output} report={session.report} />
+    <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} readError={error} onView={next => { sequence.current++; setView(next) }}>
+      <RecursiveCycleOutput key={session.batch.id} api={api} batch={session.batch} active={!!session.cycle} runs={view.cycle_output} report={session.report} wait={view.cycle_wait} skipped={view.skipped_unresolved_runs} />
+    </RecursivePerformance>
   </section>
   return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }

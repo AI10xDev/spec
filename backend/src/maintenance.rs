@@ -134,7 +134,13 @@ pub(super) fn load(app: &App) -> Result<Option<Session>> {
         recursive::validate(batch)?;
         let task = batch.binding.task.as_ref().unwrap();
         if task.session != s.id
-            || s.cycle.as_ref().is_some_and(|c| c.binding != batch.binding)
+            || s.cycle.as_ref().is_some_and(|c| {
+                c.binding != batch.binding
+                    || batch
+                        .cycle_history
+                        .last()
+                        .is_some_and(|last| last.number == batch.reserved)
+            })
             || batch
                 .binding
                 .repository_url
@@ -272,6 +278,133 @@ pub(super) fn snapshot_current(app: &App, job: &Job) -> Result<Option<bool>> {
     Ok(None)
 }
 
+fn cycle_logs(
+    app: &App,
+    s: &Session,
+    ids: &[String],
+    include_report: bool,
+) -> (Vec<serde_json::Value>, Option<String>) {
+    const LOG_TAIL: usize = 32 * 1024;
+    let binding = &s.batch.as_ref().unwrap().binding;
+    let mut runs = Vec::new();
+    let mut report = None;
+    for id in ids {
+        let view = |job: &Job| {
+            if job.isolated.as_ref() != Some(binding) || job.name != s.name {
+                return None;
+            }
+            let commit = publication::terminal(job);
+            let start = job.output.len().saturating_sub(LOG_TAIL);
+            let tail: Vec<_> = job.output.iter().skip(start).copied().collect();
+            let output = serde_json::json!({
+                "id": id, "name": job.name, "stage": job.stage,
+                "commit": commit, "status": job.status, "recoverable": job.recover || job.attached,
+                "truncated": job.truncated || start > 0,
+                "output": String::from_utf8_lossy(&tail),
+            });
+            let findings = if include_report && !commit {
+                workflow::report(job)
+            } else {
+                None
+            };
+            Some((output, commit, findings))
+        };
+        let cached = app
+            .jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|job| job.id == *id)
+            .and_then(view);
+        if let Some((output, commit, findings)) =
+            cached.or_else(|| recovery::load(app, id).ok().and_then(|job| view(&job)))
+        {
+            runs.push(output);
+            if !commit {
+                report = findings;
+            }
+        }
+    }
+    (runs, report)
+}
+
+pub(super) async fn retained_cycle(
+    State(app): State<App>,
+    Path((batch, cycle)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>> {
+    recovery::valid_id(&batch)?;
+    recovery::valid_id(&cycle)?;
+    let s = {
+        let _files = app.files.lock().unwrap();
+        load(&app)?
+    }
+    .ok_or_else(|| {
+        Error(
+            StatusCode::NOT_FOUND,
+            "Cycle not retained in this batch".into(),
+        )
+    })?;
+    let closed = s
+        .batch
+        .as_ref()
+        .filter(|b| b.id == batch)
+        .and_then(|b| b.cycle_history.iter().find(|c| c.id == cycle))
+        .ok_or_else(|| {
+            Error(
+                StatusCode::NOT_FOUND,
+                "Cycle not retained in this batch".into(),
+            )
+        })?;
+    let (runs, report) = cycle_logs(&app, &s, &closed.runs, true);
+    Ok(Json(
+        serde_json::json!({"id": closed.id, "runs": runs, "report": report}),
+    ))
+}
+
+fn repository_admission(app: &App, s: &Session) -> Option<run_binding::RepositoryAdmission> {
+    s.batch
+        .as_ref()?
+        .binding
+        .repository_admission(app.remote.as_ref()?)
+}
+
+fn cycle_blocked(app: &App, s: &Session) -> bool {
+    let scope = repository_admission(app, s);
+    let jobs = app.jobs.lock().unwrap();
+    jobs.iter().any(|job| job.blocks(scope.as_ref()))
+        || jobs.iter().filter(|job| job.unresolved()).count() >= MAX_RUNS
+}
+
+fn cycle_admission_view(app: &App, s: &Session) -> (Option<serde_json::Value>, usize) {
+    if s.batch.as_ref().is_none_or(|b| b.status != "running") {
+        return (None, 0);
+    }
+    let scope = repository_admission(app, s);
+    let jobs = app.jobs.lock().unwrap();
+    let mut blockers = 0;
+    let mut configuration_mismatches = 0;
+    let mut skipped = 0;
+    for job in jobs.iter().filter(|job| job.unresolved()) {
+        if !job.blocks(scope.as_ref()) {
+            skipped += 1;
+            continue;
+        }
+        blockers += 1;
+        if run_binding::remote(app, job).is_err() {
+            configuration_mismatches += 1;
+        }
+    }
+    let run_limit = (blockers + skipped >= MAX_RUNS).then_some(MAX_RUNS);
+    let waiting = s.status == "waiting" && s.cycle.is_none();
+    let wait = (waiting && (blockers > 0 || run_limit.is_some())).then(|| {
+        serde_json::json!({
+            "blocking_runs": blockers, "configuration_mismatches": configuration_mismatches,
+            "run_limit": run_limit,
+        })
+    });
+    (wait, skipped)
+}
+
 pub(super) async fn get(State(app): State<App>) -> Result<Json<serde_json::Value>> {
     let _files = app.files.lock().unwrap();
     let session = load(&app)?;
@@ -293,40 +426,26 @@ pub(super) async fn get(State(app): State<App>) -> Result<Json<serde_json::Value
                 ids.push(c.id.clone());
                 ids.extend(child(&app, c).ok().flatten());
                 ids.extend(b.commit_run.clone());
+            } else if let Some(last) = b.cycle_history.last() {
+                ids.clone_from(&last.runs);
             } else {
+                // Pre-index records and retained tasks renewed as a new batch.
                 ids.extend(s.last_run.clone());
             }
             // Observe existing output only; the workers own recovery, so watching
             // the popup neither contacts SSH nor holds the tick gate.
-            ids.iter()
-                .filter_map(|id| {
-                    const LOG_TAIL: usize = 32 * 1024;
-                    let view = |job: &Job| {
-                        let start = job.output.len().saturating_sub(LOG_TAIL);
-                        let tail: Vec<_> = job.output.iter().skip(start).copied().collect();
-                        serde_json::json!({
-                            "id": id, "name": job.name, "stage": job.stage,
-                            "commit": publication::terminal(job),
-                            "status": job.status, "recoverable": job.recover || job.attached,
-                            "truncated": job.truncated || start > 0,
-                            "output": String::from_utf8_lossy(&tail),
-                        })
-                    };
-                    let cached = app
-                        .jobs
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find(|job| job.id == *id)
-                        .map(view);
-                    cached.or_else(|| recovery::load(&app, id).ok().map(|job| view(&job)))
-                })
-                .collect::<Vec<_>>()
+            cycle_logs(&app, s, &ids, false).0
         })
     });
+    let (cycle_wait, skipped_unresolved_runs) = session
+        .as_ref()
+        .map(|s| cycle_admission_view(&app, s))
+        .unwrap_or_default();
     Ok(Json(serde_json::json!({
         "session": session,
         "cycle_output": cycle_output,
+        "cycle_wait": cycle_wait,
+        "skipped_unresolved_runs": skipped_unresolved_runs,
         "source": app.remote.as_ref().map(|r| format!("{}:{}", r.target, r.directory)),
         "publication": "per_milestone_review",
         "milestone": milestone,
@@ -706,6 +825,7 @@ async fn advance(app: &App) -> Result<()> {
             let _files = app.files.lock().unwrap();
             let mut current = load(app)?.unwrap();
             if let Some(b) = &mut current.batch {
+                b.record_cycle(&ids, recursive::CycleOutcome::Stopped);
                 if let Some(head) = committed {
                     b.head = head;
                     b.commit_run = None;
@@ -823,6 +943,11 @@ async fn advance(app: &App) -> Result<()> {
         && b.reserved == 0
         && let Some(url) = &b.binding.repository_url
     {
+        // Recheck under the admission lock after staging, but do not contact
+        // the execution host while older work already blocks the first cycle.
+        if cycle_blocked(app, &s) {
+            return Ok(());
+        }
         let base = &b.binding.task.as_ref().unwrap().base;
         let remote = app.remote.as_ref().unwrap();
         Some((b.id.clone(), remote.github_source(url, Some(base)).await))
@@ -856,13 +981,7 @@ async fn advance(app: &App) -> Result<()> {
                 return Ok(());
             }
         }
-        if app
-            .jobs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|j| j.recover || j.attached)
-        {
+        if cycle_blocked(app, &s) {
             return Ok(());
         }
         let mode = next_mode(&s).to_owned();
@@ -922,7 +1041,7 @@ pub(super) async fn recover_reservation(
 ) -> Result<Json<serde_json::Value>> {
     let _tick = recovery::run_gate(&app, TICK_GATE).await;
     let _admission = app.recovery_gate.lock().await;
-    let (s, operation) = {
+    let (s, operation, ids) = {
         let _files = app.files.lock().unwrap();
         let s = load(&app)?.ok_or_else(|| conflict("No maintenance session"))?;
         if s.version != r.version || enabled(&s) {
@@ -981,6 +1100,7 @@ pub(super) async fn recover_reservation(
             } else {
                 "release"
             },
+            ids,
         )
     };
     let c = s.cycle.as_ref().unwrap();
@@ -997,6 +1117,7 @@ pub(super) async fn recover_reservation(
         current.cycle = None;
         current.status = "off".into();
         if let Some(b) = &mut current.batch {
+            b.record_cycle(&ids, recursive::CycleOutcome::Stopped);
             b.status = "cancelled".into();
             current.status = "retained".into();
         }

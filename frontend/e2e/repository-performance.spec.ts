@@ -1,6 +1,7 @@
 import "./retirement-guard"
 import { test, expect, type Page } from "@playwright/test"
 import { execFileSync, spawn, type ChildProcess } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import { access, copyFile, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -14,9 +15,11 @@ let home: string
 let upstream: string
 let url: string
 const repoURL = "https://github.com/ai10xdev/spec"
+const sshTarget = "fixture.invalid"
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 const git = (...args: string[]) => execFileSync("git", args, { cwd: upstream, encoding: "utf8" }).trim()
 
-async function start(mode: "passing" | "abort" | "live") {
+async function start(mode: "passing" | "abort" | "live", unresolved: { foreign?: number; current?: number; aliasOfPinnedSource?: boolean } = {}) {
   home = await mkdtemp(path.join(tmpdir(), "spec-repository-performance-"))
   upstream = path.join(home, "upstream")
   const workspace = path.join(home, "editor")
@@ -29,6 +32,42 @@ async function start(mode: "passing" | "abort" | "live") {
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Reviewed initial commit")
   const ssh = path.join(bin, "ssh-fixture")
   await writeFile(ssh, '#!/bin/bash\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 })
+  const base = git("rev-parse", "HEAD")
+  const pinned = path.join(execution, ".spec-isolated", "github", sha256(`${repoURL}@${base}`))
+  const prior: { id: string; file: string; contents: string }[] = []
+  const storage = path.join(workspace, ".spec-output")
+  const seed = async (count: number, identity: string) => {
+    if (!count) return
+    await mkdir(storage, { mode: 0o700, recursive: true })
+    for (let n = 0; n < count; n++) {
+      const id = randomUUID()
+      const file = path.join(storage, `${id}.json`)
+      // A same-label ordinary run must not share the isolated batch's guard.
+      const name = prior.length === 0 ? `performance-github-${sha256(repoURL)}` : `older-${prior.length}.md`
+      const contents = JSON.stringify({ id, name, status: "unavailable", output: [], truncated: false, remote_identity: identity, recover: true })
+      await writeFile(file, contents, { mode: 0o600 })
+      prior.push({ id, file, contents })
+    }
+  }
+  await seed(unresolved.foreign ?? 0, sha256(JSON.stringify([ssh, "old-config.invalid", unresolved.aliasOfPinnedSource ? pinned : execution, null])))
+  await seed(unresolved.current ?? 0, sha256(JSON.stringify([ssh, sshTarget, execution, null])))
+  let remoteRecord: { file: string; contents: string } | undefined
+  if (unresolved.aliasOfPinnedSource) {
+    await mkdir(pinned, { recursive: true, mode: 0o700 })
+    execFileSync("git", ["-C", pinned, "init", "-q"])
+    await chmod(path.join(pinned, ".git"), 0o700)
+    execFileSync("git", ["-C", pinned, "fetch", "-q", upstream, base])
+    execFileSync("git", ["-C", pinned, "update-ref", "--no-deref", "HEAD", base])
+    // A different SSH fingerprint can still point to the same physical source.
+    // The execution host sees an unresolved on-disk registry entry, not a clean lease.
+    const { id } = prior[0]
+    const run = path.join(pinned, ".spec-runs", `run-${id}`)
+    const registry = path.join(pinned, ".git", "spec-harness")
+    await mkdir(run, { recursive: true, mode: 0o700 })
+    await mkdir(registry, { mode: 0o700 })
+    remoteRecord = { file: path.join(registry, `run-${id}`), contents: `${run}\0build\0` }
+    await writeFile(remoteRecord.file, remoteRecord.contents, { mode: 0o600 })
+  }
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim()
   if (mode !== "live") await writeFile(path.join(bin, "git"), `#!/bin/bash
 set -eu
@@ -57,8 +96,8 @@ exec ${JSON.stringify(realGit)} "\${args[@]}"
     cwd: home,
     env: {
       HOME: home, PATH: `${bin}:${process.env.PATH}`, SPEC_TEST_REPOSITORY_MODE: mode,
-      SPEC_WORKSPACE: workspace, SPEC_UI_DIR: path.resolve("dist"), SPEC_PORT: "0",
-      SPEC_AI_ENV_FILE: "/dev/null", SPEC_SSH_BINARY: ssh, SPEC_SSH_TARGET: "fixture.invalid",
+      SPEC_WORKSPACE: workspace, SPEC_UI_DIR: process.env.SPEC_E2E_UI_DIR ?? path.resolve("dist"), SPEC_PORT: "0",
+      SPEC_AI_ENV_FILE: "/dev/null", SPEC_SSH_BINARY: ssh, SPEC_SSH_TARGET: sshTarget,
       SPEC_SSH_WORKSPACE: execution,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -76,7 +115,7 @@ exec ${JSON.stringify(realGit)} "\${args[@]}"
     server.once("error", e => { clearTimeout(timer); reject(e) })
     server.once("exit", () => { clearTimeout(timer); reject(new Error("Fixture backend exited")) })
   })
-  return { execution, base: git("rev-parse", "HEAD") }
+  return { execution, base, prior, remoteRecord }
 }
 
 test.afterEach(async () => {
@@ -96,6 +135,7 @@ async function open(page: Page) {
   const pending = page.waitForEvent("popup")
   await page.getByRole("button", { name: "Performance", exact: true }).click()
   const popup = await pending
+  await popup.setViewportSize({ width: 520, height: 700 })
   const dialog = popup.getByRole("dialog", { name: "Recursive performance" })
   await expect(popup).toHaveTitle("Performance | Spec")
   return { popup, dialog }
@@ -132,9 +172,9 @@ async function review(page: Page, checkInvalid = false) {
   return { popup, dialog }
 }
 
-test("pins a GitHub target without any spec, shows live logs and advances through four cycles", async ({ page }) => {
+test("skips three detached builds from an older configuration and runs four GitHub cycles", async ({ page }) => {
   test.setTimeout(100000)
-  const { execution, base } = await start("passing")
+  const { execution, base, prior } = await start("passing", { foreign: 3 })
   const { popup, dialog } = await review(page, true)
   await expect(dialog).toContainText(`Base: ${base}`)
   expect(await readdir(execution)).toEqual([]) // Draft did not provision a checkout.
@@ -143,10 +183,13 @@ test("pins a GitHub target without any spec, shows live logs and advances throug
   await writeFile(path.join(upstream, "counter.txt"), "99\n")
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "Unreviewed upstream advance")
   await dialog.getByRole("button", { name: "Approve & run" }).click()
-  await expect(popup.getByLabel("Builder output", { exact: true })).toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
-  await expect(popup.getByRole("region", { name: "Recursive cycle output" }).getByLabel("Builder output", { exact: true }))
-    .toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
-  await expect(dialog.getByRole("status")).toContainText("0/1 cycles settled/reserved")
+  const output = popup.getByRole("region", { name: "Recursive cycle output" })
+  const builder = output.getByLabel("Builder output", { exact: true })
+  await expect(builder).toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
+  await expect(output.getByRole("heading", { name: "Cycle output · Cycle 1" })).toBeInViewport()
+  await expect(builder).toBeInViewport()
+  await expect(output).toContainText("3 older unresolved builds are skipped for repository conflict checks")
+  await expect(dialog.getByRole("status", { name: "Batch progress" })).toContainText("0/1 cycles settled/reserved")
   const first = (await get<MaintenanceView>(page, "maintenance/sessions")).session!.cycle!.id
   await writeFile(path.join(home, "allow-cycle-1"), "")
   await expect(popup.getByLabel("Integrator output", { exact: true })).toContainText("Fixture cycle 1 integrator: 0", { timeout: 20000 })
@@ -154,7 +197,7 @@ test("pins a GitHub target without any spec, shows live logs and advances throug
   await expect(popup.getByLabel("Local commit output", { exact: true })).toContainText("Fixture committing the validated local patch", { timeout: 20000 })
   await writeFile(path.join(home, "allow-commit"), "")
 
-  await expect(dialog.getByRole("status")).toContainText("Batch: exhausted · 4/4 cycles settled/reserved", { timeout: 45000 })
+  await expect(dialog.getByRole("status", { name: "Batch progress" })).toContainText("Batch: exhausted · 4/4 cycles settled/reserved", { timeout: 45000 })
   const progress = await get<MaintenanceView>(page, "maintenance/sessions")
   expect(progress.session?.batch?.binding.task.base).toBe(base)
   expect(progress.session?.batch?.head).not.toBe(base)
@@ -162,6 +205,9 @@ test("pins a GitHub target without any spec, shows live logs and advances throug
   expect(await get(page, `runs/${first}`)).toMatchObject({ continuable: false, approvable: false })
   expect(await readFile(path.join(home, "launches"), "utf8")).toBe("1 builder\n1 integrator\n2 builder\n3 builder\n4 builder\n")
   expect(await readFile(path.join(upstream, "counter.txt"), "utf8")).toBe("99\n")
+  const active = await get<{ id: string }[]>(page, "runs")
+  expect(active.map(run => run.id).sort()).toEqual(prior.map(run => run.id).sort())
+  for (const run of prior) expect(await readFile(run.file, "utf8")).toBe(run.contents)
   await popup.getByText("Last cycle report — unverified").click()
   await expect(popup.getByText(/SPEC_RECURSIVE_REPORT_V1/).last()).toContainText("Fixture observed committed repository content")
 
@@ -169,6 +215,13 @@ test("pins a GitHub target without any spec, shows live logs and advances throug
   const reopened = await open(page)
   await expect(reopened.dialog).toContainText("4/4 cycles settled/reserved")
   await expect(reopened.popup.getByLabel("Builder output", { exact: true })).toContainText("Fixture cycle 4 builder: 1")
+  await reopened.popup.getByRole("combobox", { name: "Output cycle", exact: true }).selectOption(first)
+  await expect(reopened.popup.getByRole("heading", { name: "Cycle output · Cycle 1" })).toBeInViewport()
+  await expect(reopened.popup.getByLabel("Builder output", { exact: true })).toContainText("Fixture cycle 1 builder: 0")
+  await expect(reopened.popup.getByLabel("Integrator output", { exact: true })).toContainText("Fixture cycle 1 integrator: 0")
+  await expect(reopened.popup.getByLabel("Local commit output", { exact: true })).toContainText("Fixture committing the validated local patch")
+  await reopened.popup.getByText("Cycle report — unverified", { exact: true }).click()
+  await expect(reopened.popup.getByText(/SPEC_RECURSIVE_REPORT_V1/).last()).toContainText("Fixture validated 1")
 })
 
 test("a rollover limit after settled cycles remains visible and does not launch another cycle", async ({ page }) => {
@@ -178,13 +231,54 @@ test("a rollover limit after settled cycles remains visible and does not launch 
   await dialog.getByRole("button", { name: "Approve & run" }).click()
   await expect(popup.getByLabel("Builder output", { exact: true })).toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
   await writeFile(path.join(home, "allow-cycle-1"), "")
-  await expect(dialog.getByRole("status")).toContainText("Batch: blocked · 2/3 cycles settled/reserved", { timeout: 40000 })
+  await expect(dialog.getByRole("status", { name: "Batch progress" })).toContainText("Batch: blocked · 2/3 cycles settled/reserved", { timeout: 40000 })
   const diagnostic = popup.getByLabel("Runner rollover diagnostic")
   await expect(diagnostic).toContainText("2 successors (per-session token budget)")
   await expect(diagnostic).toContainText("separate from the number of Performance cycles")
   await expect.poll(async () => (await get<MaintenanceView>(page, "maintenance/sessions")).session?.status, { timeout: 15000 }).toBe("retained")
   await expect(popup.getByText(/before producing a cycle report/)).toBeVisible()
   expect(await readFile(path.join(home, "launches"), "utf8")).toBe("1 builder\n2 builder\n3 builder\n")
+})
+
+test("a matching unresolved build still blocks admission before fetching the pinned source", async ({ page }) => {
+  test.setTimeout(50000)
+  const { execution } = await start("passing", { foreign: 3, current: 1 })
+  const { popup, dialog } = await review(page)
+  await dialog.getByRole("button", { name: "Approve & run" }).click()
+  const output = popup.getByRole("region", { name: "Recursive cycle output" })
+  await expect(output.getByText(/Waiting for 1 active or unresolved run/)).toBeInViewport({ timeout: 15000 })
+  await expect(output).toContainText("3 older unresolved builds are skipped for repository conflict checks")
+  await expect(output).toContainText("No cycle output yet.")
+  await expect(dialog.getByRole("status", { name: "Batch progress" })).toContainText("0/0 cycles settled/reserved")
+  expect((await get<MaintenanceView>(page, "maintenance/sessions")).cycle_wait).toMatchObject({
+    blocking_runs: 1, configuration_mismatches: 0,
+  })
+  expect(await readdir(execution)).toEqual([])
+  expect(await access(path.join(home, "launches")).then(() => true, () => false)).toBe(false)
+})
+
+test("an older SSH alias cannot bypass the pinned repository's remote lease", async ({ page }) => {
+  test.setTimeout(50000)
+  const { remoteRecord, prior } = await start("passing", { foreign: 1, aliasOfPinnedSource: true })
+  const { dialog } = await review(page)
+  await dialog.getByRole("button", { name: "Approve & run" }).click()
+  await expect(dialog.getByRole("status", { name: "Batch progress" })).toContainText("Batch: blocked · 0/1 cycles settled/reserved", { timeout: 20000 })
+  expect(await access(path.join(home, "launches")).then(() => true, () => false)).toBe(false)
+  expect(await readFile(remoteRecord!.file, "utf8")).toBe(remoteRecord!.contents)
+  expect(await access(path.join(path.dirname(remoteRecord!.file), "maintenance-owner.json")).then(() => true, () => false)).toBe(false)
+  expect(await readFile(prior[0].file, "utf8")).toBe(prior[0].contents)
+})
+
+test("older builds still count toward the backend's overall run limit", async ({ page }) => {
+  test.setTimeout(50000)
+  const { execution } = await start("passing", { foreign: 16 })
+  const { popup, dialog } = await review(page)
+  await dialog.getByRole("button", { name: "Approve & run" }).click()
+  await expect(popup.getByRole("region", { name: "Recursive cycle output" })).toContainText("Waiting for capacity under the 16-run limit.", { timeout: 15000 })
+  expect((await get<MaintenanceView>(page, "maintenance/sessions")).cycle_wait).toMatchObject({
+    blocking_runs: 0, run_limit: 16,
+  })
+  expect(await readdir(execution)).toEqual([])
 })
 
 test("can revoke approval while the initial GitHub fetch is still pending", async ({ page }) => {

@@ -119,7 +119,14 @@ Validation checks structure/origin, not correctness or truth of the model's clai
 
 ### Lifecycle And Retention
 
-At most 16 unresolved builds are admitted at once, one per filename, including detached and recovered sessions. Optimization and repository saving additionally exclude conflicting execution across the repository. **Stop run** sends an explicit cancellation request and waits briefly for remote process-group cleanup confirmation. EOF, SSH disconnect, and normal server shutdown detach instead of cancelling. A separate-session supervisor ignores HUP; builds (including continuations), repository saves, and optimization have no overall supervisor runtime limit or UI attachment deadline. Normal process exit and explicit cancellation still end runs. Disconnects never fall back to local execution, but remote work may continue incurring costs indefinitely. Immediate termination cannot be guaranteed through a network outage. Children that create another group, a killed supervisor, disk failure, or host failure can escape ordinary build cleanup or leave stale snapshots. Closing the browser does not cancel execution.
+At most 16 unresolved runs are admitted by one backend, including detached and recovered sessions. Saved-file builds are limited to one per filename. Optimization and repository saving additionally exclude conflicting execution across the repository. **Stop run** sends an explicit cancellation request and waits briefly for remote process-group cleanup confirmation. EOF, SSH disconnect, and normal server shutdown detach instead of cancelling. A separate-session supervisor ignores HUP; builds (including continuations), repository saves, and optimization have no overall supervisor runtime limit or UI attachment deadline. Normal process exit and explicit cancellation still end runs. Disconnects never fall back to local execution, but remote work may continue incurring costs indefinitely. Immediate termination cannot be guaranteed through a network outage. Children that create another group, a killed supervisor, disk failure, or host failure can escape ordinary build cleanup or leave stale snapshots. Closing the browser does not cancel execution.
+
+For an explicitly approved [pinned GitHub Performance batch](RECURSIVE_MAINTENANCE.md),
+the backend excludes detached ordinary builds from mismatched SSH configurations
+from its local repository conflict check. They still count toward the 16-run
+limit; their status is unchanged. The execution host still checks canonical
+source ownership and unresolved worktree records, including when SSH aliases
+point to the same worktree.
 
 The inner staged runner enforces host `runTimeoutMs` and the executing actor's
 reported-token limits, excluding the supervisor. [Opt-in rollover](SUPERVISED_BUILDS.md#bounded-session-rollover)

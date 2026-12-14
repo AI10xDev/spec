@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn recursive_repository_admission_skips_only_detached_foreign_builds() {
+    let configured = Remote {
+        binary: "/usr/bin/ssh".into(),
+        target: "fixture".into(),
+        directory: "/home/fixture/project".into(),
+        key: None,
+    };
+    let mut binding = run_binding::Isolated::new(&configured);
+    assert!(binding.repository_admission(&configured).is_none());
+    binding.repository_url = Some("https://github.com/ai10xdev/spec".into());
+    binding.task = Some(run_binding::Task {
+        session: Uuid::new_v4().to_string(),
+        base: "a".repeat(40),
+    });
+    let scope = binding.repository_admission(&configured).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let foreign = "b".repeat(64);
+    let mut job = persisted_job(&id, foreign.clone(), true);
+    assert!(job.blocks(None));
+    assert!(!job.blocks(Some(&scope)));
+    for remote in [
+        configured.clone(),
+        binding.source(&configured).ok().unwrap(),
+        binding.resolve(&configured).ok().unwrap(),
+    ] {
+        job.remote_identity = remote.identity();
+        assert!(job.blocks(Some(&scope)));
+    }
+    job.remote_identity = foreign;
+    let flags: [fn(&mut Job, bool); 4] = [
+        |j, value| j.attached = value,
+        |j, value| j.dirty = value,
+        |j, value| j.repository_save = value,
+        |j, value| j.optimization = value,
+    ];
+    for attr in flags {
+        attr(&mut job, true);
+        assert!(job.blocks(Some(&scope)));
+        attr(&mut job, false);
+    }
+    job.persistence_error = Some("Uncheckpointed run".into());
+    assert!(job.blocks(Some(&scope)));
+    job.persistence_error = None;
+    job.isolated = Some(run_binding::Isolated::new(&configured));
+    assert!(job.blocks(Some(&scope)));
+}
+
 #[tokio::test]
 async fn recursive_cancel_tombstone_is_authoritative_after_pre_checkpoint_crash() {
     let root = tempfile::tempdir().unwrap();
@@ -39,6 +87,10 @@ async fn recursive_cancel_tombstone_is_authoritative_after_pre_checkpoint_crash(
     assert_eq!(v["session"]["batch"]["status"], "cancelled");
     assert_eq!(v["session"]["batch"]["completed"], 0);
     assert!(v["session"]["cycle"].is_null());
+    assert_eq!(
+        v["session"]["batch"]["cycle_history"][0]["outcome"],
+        "stopped"
+    );
     assert_eq!(
         fs::read_to_string(root.path().join("launches"))
             .unwrap()
@@ -289,6 +341,14 @@ async fn settle_cycle(a: &App) {
     handoff::dispatch(a).await.ok().unwrap();
     if let Some(child) = handoff::load(a, &id).ok().unwrap().and_then(|x| x.child_id) {
         assert_eq!(finished(a, &child).await["status"], "completed");
+        // A tick can read its list of jobs before the adaptive worker claims
+        // the Integrator. It must not settle (and drop) that cycle as Builder-only.
+        let s = maintenance::load(a).ok().flatten().unwrap();
+        recursive::settle(a, &s, std::slice::from_ref(&id))
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(view(a).await["session"]["cycle"]["id"], id);
     }
     tick(a).await;
     if let Some(commit) = view(a).await["session"]["batch"]["commit_run"]
@@ -348,6 +408,10 @@ async fn recursive_two_cumulative_commits_then_two_clean_sweeps_retained_after_r
     assert_eq!(b.reserved, 4);
     assert_eq!(b.completed, 4);
     assert_eq!(b.clean_sweeps, 2);
+    assert_eq!(
+        b.cycle_history.iter().map(|c| c.number).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
     let checkout = root
         .path()
         .join(".spec-isolated")
@@ -377,6 +441,20 @@ async fn recursive_two_cumulative_commits_then_two_clean_sweeps_retained_after_r
     );
     let mut restarted = app(root.path());
     restarted.remote = a.remote.clone();
+    let retained_path = format!("/api/maintenance/recursive/{}/cycles/{first_id}", b.id);
+    let retained = request(restarted.clone(), "GET", &retained_path, Value::Null).await;
+    assert_eq!(retained.status(), StatusCode::OK);
+    let retained = json(retained).await;
+    assert_eq!(retained["id"], first_id);
+    assert_eq!(retained["runs"][0]["stage"], "builder");
+    assert_eq!(retained["runs"][1]["stage"], "integrator");
+    assert_eq!(retained["runs"][2]["commit"], true);
+    assert!(
+        retained["report"]
+            .as_str()
+            .unwrap()
+            .contains("Synthetic fixture increment")
+    );
     tick(&restarted).await;
     assert!(checkout.join(".spec-runs/task-v1.json").exists());
     assert!(
@@ -412,6 +490,13 @@ async fn recursive_two_cumulative_commits_then_two_clean_sweeps_retained_after_r
     );
     assert!(renewed["session"]["generation"].as_u64().unwrap() > s.generation);
     assert_eq!(renewed["session"]["batch"]["reserved"], 0);
+    assert!(renewed["session"]["batch"].get("cycle_history").is_none());
+    assert_eq!(
+        request(restarted.clone(), "GET", &retained_path, Value::Null)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let reused = request(restarted.clone(), "POST", "/api/maintenance/recursive/draft",
         body!({"id":b.id,"version":renewed["session"]["version"],"name":"a.md","revision":read(&restarted.root,"a.md").ok().unwrap().revision,"scope":["Fixture correctness"],"author_name":"Fixture","author_email":"fixture@example.invalid"})).await;
     assert_eq!(reused.status(), StatusCode::CONFLICT);

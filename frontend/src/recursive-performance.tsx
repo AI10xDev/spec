@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import type { ReactNode } from "react"
 import { maintenanceRequest } from "./maintenance-request"
 import "./recursive-performance.css"
 import type { MaintenanceView } from "./performance-placeholder"
@@ -9,6 +10,7 @@ export type RecursiveBatch = {
   binding: { task: { base: string }; repository_url?: string }; feedback: { id: string; text: string; consumed: boolean }[]
   coverage: { area: string; complete: boolean; evidence: string[] }[]
   hypotheses: { id: string; severity: string; claim: string; disposition: string; evidence: string[] }[]
+  cycle_history?: { id: string; number: number; outcome: "settled" | "stopped" }[]
 }
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>
 const key = "spec.recursive.pending.v1"
@@ -19,7 +21,7 @@ function uuid() {
   const h = [...a].map(x => x.toString(16).padStart(2, "0")).join("")
   return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`
 }
-export function RecursivePerformance({ api, view, focused, unsavedNames, readError, legacyLocked, onView }: { api: Api; view: MaintenanceView; focused: FocusedSpec | null; unsavedNames: string[]; readError?: string; legacyLocked?: boolean; onView: (v: MaintenanceView) => void }) {
+export function RecursivePerformance({ api, view, focused, unsavedNames, readError, legacyLocked, onView, children }: { api: Api; view: MaintenanceView; focused: FocusedSpec | null; unsavedNames: string[]; readError?: string; legacyLocked?: boolean; onView: (v: MaintenanceView) => void; children?: ReactNode }) {
   const [captured] = useState(focused)
   const s = view.session; const b = s?.batch
   const repository = b?.binding.repository_url
@@ -70,13 +72,15 @@ export function RecursivePerformance({ api, view, focused, unsavedNames, readErr
       <button type="button" disabled={!cancelId} onClick={() => cancelId && void send("cancel", { id: cancelId }, cancelId, true)}>Cancel recursive batch</button>
       {b?.status === "draft" && <button type="button" disabled={busy || unknown || approveDirty} onClick={() => void send("approve", { id: b.id, version: s!.version }, b.id)}>Approve &amp; run</button>}
     </div>
+    {b && <p role="status" aria-label="Batch progress">Batch: {b.status} · {b.completed}/{b.reserved} cycles settled/reserved · clean sweeps {b.clean_sweeps}/2 · {b.deadline ? `deadline ${new Date(b.deadline * 1000).toLocaleString()}` : "not approved"}<br />Base: <code>{b.binding.task.base}</code><br />Task HEAD: <code>{b.head}</code></p>}
+    {b && s?.reason && <p>{s.reason}</p>}
+    {repository && b?.status === "running" && s?.status === "waiting" && b.reserved === 0 && !view.cycle_wait && <p>Preparing the pinned repository for the first cycle…</p>}
+    {readError && <p role="alert">{readError}</p>}
+    {children}
     {repository && <p>Attached GitHub repository: <strong>{repository}</strong></p>}
     {showSaved && <p>Captured spec: <strong>{displayedSpec?.name ?? "No focused spec"}</strong> · revision <code>{displayedSpec?.revision?.slice(0,12) ?? "unsaved"}</code>. Changing editor tabs does not retarget this review.</p>}
     <p>Execution host: {view.source ?? "not configured"}</p>
     <p><strong>One approval: at most 10 cycles or 60 minutes.</strong> Automatic validated local fixes and task-branch commits only. No push, publication or source-branch changes. Model use incurs costs; usage is unknown, not zero. Safety/resource pauses are not exhaustion.</p>
-    {b && <p role="status">Batch: {b.status} · {b.completed}/{b.reserved} cycles settled/reserved · clean sweeps {b.clean_sweeps}/2 · {b.deadline ? `deadline ${new Date(b.deadline * 1000).toLocaleString()}` : "not approved"}<br />Base: <code>{b.binding.task.base}</code><br />Task HEAD: <code>{b.head}</code></p>}
-    {repository && b?.status === "running" && b.reserved === 0 && <p>Preparing the pinned repository for the first cycle…</p>}
-    {readError && <p role="alert">{readError}</p>}
     <p>Cancel revokes admission; remote cancellation may remain unconfirmed. Close only hides this window. Retained work/evidence are never discarded on Stop or exhaustion.</p>
     {targetDirty && <p role="alert">Save the captured spec, then close and reopen Performance to capture its saved revision.</p>}
     {unknown && <p role="status">Operation outcome unknown. Cancel remains available, including before a draft response arrives.</p>}

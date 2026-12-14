@@ -7,10 +7,27 @@ use the same controls inline; **Show Performance here** or closing the browser w
 also returns the controls to the workspace without losing the current review. Keep the
 workspace open: it owns the connection and closes the popup on exit.
 
-The dialog shows the reviewed repository and pinned commit, execution host, scope
-and limits. It updates the cycle counts, task HEAD, last report and recent Builder,
-Integrator and commit output as the batch runs. The output is a bounded log tail;
-closing or reopening the window has no effect on the batch.
+**Cycle output** is directly below batch progress, above the setup and feedback
+forms. It follows the newest cycle by default and puts the latest stage first.
+Use **Output cycle** to revisit a settled or stopped cycle’s Builder, Integrator,
+and commit logs and report. Each log is a bounded tail; older batches created
+before cycle history was indexed may only show their last retained run.
+Closing or reopening the popup has no effect on the batch.
+
+If an approved batch is waiting behind active or unresolved runs, the output
+area shows why no new cycle has started. Check those runs in **Active runs**.
+For a mismatched SSH configuration, restore the original host and workspace
+to check completion. A missing connection is not proof that a run stopped.
+
+For a pinned GitHub batch, detached ordinary builds from a different SSH
+configuration do not block the backend's repository conflict check. Their
+records and unresolved status stay in **Active runs** and still count toward
+the backend's overall 16-run limit. Attached work, builds matching the
+configured or pinned location, and isolated, save or optimization runs are
+not skipped. A different key or host alias can still resolve to the same
+checkout: the execution host must acquire the canonical source lease and
+pass its own registry checks before a stage starts. Saved-spec and legacy
+workflows retain their existing conflict checks.
 
 To use the previous saved-spec workflow, explicitly choose **Captured saved spec**.
 Performance captures the focused document once, when opening. Changing tabs does
@@ -169,7 +186,11 @@ Authenticated endpoints:
 - `POST /api/maintenance/recursive/cancel`: exact batch/draft UUID, including unknown
   pending drafts. No stale version is required to revoke that specific batch.
 - Existing `GET /api/maintenance/sessions` exposes additive `session.batch` state
-  and `cycle_output` with recent owned stage logs.
+  with cycle history, `cycle_output` for the current or latest cycle and
+  `cycle_wait` when older work or the run limit blocks admission. The
+  `skipped_unresolved_runs` count is disclosure, not a terminal status.
+- `GET /api/maintenance/recursive/{batch}/cycles/{cycle}` reads a closed cycle's
+  retained output in the current batch. It neither contacts SSH nor starts work.
 
 Local fixture commands (no real providers or GitHub):
 

@@ -132,6 +132,14 @@ struct Job {
 }
 
 impl Job {
+    fn unresolved(&self) -> bool {
+        self.recover || self.attached
+    }
+
+    fn blocks(&self, admission: Option<&run_binding::RepositoryAdmission>) -> bool {
+        self.unresolved() && !admission.is_some_and(|scope| scope.ignores(self))
+    }
+
     fn repository_batch(&self) -> bool {
         self.isolated
             .as_ref()
@@ -646,13 +654,20 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         .as_ref()
         .map(|b| b.source(source_remote))
         .transpose()?;
+    let repository_admission = isolated
+        .as_ref()
+        .and_then(|b| b.repository_admission(source_remote));
+    let blocks = |job: &Job| job.blocks(repository_admission.as_ref());
     recovery::initialize(&app)?;
     let pending: Vec<_> = app
         .jobs
         .lock()
         .unwrap()
         .iter()
-        .filter(|job| (job.recover && !job.attached) || (job.attached && job.stop.is_closed()))
+        .filter(|job| {
+            blocks(job)
+                && ((job.recover && !job.attached) || (job.attached && job.stop.is_closed()))
+        })
         .map(|job| job.id.clone())
         .collect();
     for id in pending {
@@ -877,11 +892,13 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         .transpose()
         .map_err(|_| invalid("Cannot encode approved builder handoff"))?
         .unwrap_or_default();
-    // A changed SSH configuration cannot prove that an old harness finished.
+    // Only pinned GitHub batches can exclude an older, detached ordinary
+    // build here. The remote launcher still enforces the canonical lease;
+    // nothing about the older build's completion or recoverability changes.
     {
         let jobs = app.jobs.lock().unwrap();
         let mut blockers = jobs.iter().filter(|job| {
-            (job.recover || job.attached)
+            blocks(job)
                 && (queued_parent.is_some()
                     || isolated.is_some()
                     || job.isolated.is_some()
@@ -947,10 +964,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         } else {
             app.jobs.lock().unwrap()
         };
-        if let Some(job) = jobs
-            .iter()
-            .find(|job| job.name == name && (job.recover || job.attached))
-        {
+        if let Some(job) = jobs.iter().find(|job| job.name == name && blocks(job)) {
             return Err(Error(
                 StatusCode::CONFLICT,
                 format!(
@@ -959,12 +973,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 ),
             ));
         }
-        if jobs
-            .iter()
-            .filter(|job| job.recover || job.attached)
-            .count()
-            >= MAX_RUNS
-        {
+        if jobs.iter().filter(|job| job.unresolved()).count() >= MAX_RUNS {
             return Err(Error(
                 StatusCode::CONFLICT,
                 format!(
@@ -1574,6 +1583,10 @@ fn router(app: App) -> Router {
             post(recursive::feedback),
         )
         .route("/api/maintenance/recursive/cancel", post(recursive::stop))
+        .route(
+            "/api/maintenance/recursive/{batch}/cycles/{cycle}",
+            get(maintenance::retained_cycle),
+        )
         .route(
             "/api/maintenance/proposal",
             post(publication::propose).layer(DefaultBodyLimit::max(16 * 1024)),

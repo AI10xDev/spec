@@ -26,6 +26,24 @@ pub(super) struct Hypothesis {
     pub disposition: String,
     pub evidence: Vec<String>,
 }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CycleOutcome {
+    Settled,
+    Stopped,
+}
+
+// An index into existing retained jobs, not another copy of logs or reports.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClosedCycle {
+    pub id: String,
+    pub number: u32,
+    pub outcome: CycleOutcome,
+    pub runs: Vec<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Batch {
@@ -51,7 +69,21 @@ pub(super) struct Batch {
     pub evidence_runs: Vec<String>,
     pub commit_run: Option<String>,
     pub commit_plan: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_history: Vec<ClosedCycle>,
 }
+
+impl Batch {
+    pub(super) fn record_cycle(&mut self, runs: &[String], outcome: CycleOutcome) {
+        self.cycle_history.push(ClosedCycle {
+            id: runs[0].clone(),
+            number: self.reserved,
+            outcome,
+            runs: runs.to_vec(),
+        });
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Draft {
@@ -108,6 +140,7 @@ pub(super) fn validate(b: &Batch) -> Result<()> {
         || !strings(&b.scope, 8)
         || b.reserved > 10
         || b.completed > b.reserved
+        || b.cycle_history.len() > b.reserved as usize
         || b.feedback.len() > 32
         || b.hypotheses.len() > 32
         || b.coverage.len() > 8
@@ -129,6 +162,24 @@ pub(super) fn validate(b: &Batch) -> Result<()> {
     }
     for id in &b.evidence_runs {
         recovery::valid_id(id)?;
+    }
+    let mut last_number = 0;
+    let mut indexed = std::collections::HashSet::new();
+    for cycle in &b.cycle_history {
+        if cycle.number <= last_number
+            || cycle.number > b.reserved
+            || cycle.runs.len() > 3
+            || cycle.runs.first() != Some(&cycle.id)
+        {
+            return Err(invalid("Invalid recursive cycle history"));
+        }
+        for id in &cycle.runs {
+            recovery::valid_id(id)?;
+            if !indexed.insert(id) {
+                return Err(invalid("Duplicate run in recursive cycle history"));
+            }
+        }
+        last_number = cycle.number;
     }
     Ok(())
 }
@@ -288,6 +339,7 @@ pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Resul
             next.reserved = 0;
             next.completed = 0;
             next.clean_sweeps = 0;
+            next.cycle_history.clear();
             s.last_run = old.last_run.clone();
             s.report = old.report.clone();
             next
@@ -321,6 +373,7 @@ pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Resul
                 evidence_runs: Vec::new(),
                 commit_run: None,
                 commit_plan: None,
+                cycle_history: Vec::new(),
             }
         };
         b.author_name = r.author_name;
@@ -675,10 +728,7 @@ pub(super) async fn settle(app: &App, s: &maintenance::Session, ids: &[String]) 
             conflict(&format!("Cycle failed or report unavailable ({})", last.status))
         }
     })?;
-    if ids.len() == 1
-        && handoff::load(app, &c.id)?
-            .is_some_and(|t| matches!(t.status.as_str(), "assessing" | "eligible"))
-    {
+    if waiting_for_handoff(app, c, ids)? {
         return Ok(());
     }
     let report = parse(&text)?;
@@ -711,6 +761,7 @@ pub(super) async fn settle(app: &App, s: &maintenance::Session, ids: &[String]) 
         if current.version != s.version
             || !maintenance::binding_current(app, &current)
             || !admitted(app, current.batch.as_ref().unwrap())?
+            || waiting_for_handoff(app, c, ids)?
         {
             return Ok(());
         }
@@ -776,8 +827,20 @@ pub(super) async fn settle(app: &App, s: &maintenance::Session, ids: &[String]) 
     }
     Ok(())
 }
+
+fn waiting_for_handoff(app: &App, c: &maintenance::Cycle, ids: &[String]) -> Result<bool> {
+    // The handoff worker can claim the child after the tick first reads its
+    // list of jobs. Recheck under the files lock before settling a Builder-only
+    // cycle; never leave an Integrator out of the retained cycle or its output.
+    Ok(ids.len() == 1
+        && handoff::load(app, &c.id)?.is_some_and(|t| {
+            t.child_id.is_some() || matches!(t.status.as_str(), "assessing" | "eligible")
+        }))
+}
+
 fn finish(app: &App, s: &mut maintenance::Session, ids: &[String]) -> Result<()> {
     let b = s.batch.as_mut().unwrap();
+    b.record_cycle(ids, CycleOutcome::Settled);
     b.completed += 1;
     b.clock = now();
     if b.clean_sweeps >= 2 {
