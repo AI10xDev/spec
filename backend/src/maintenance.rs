@@ -828,6 +828,9 @@ async fn advance(app: &App) -> Result<()> {
                 b.record_cycle(&ids, recursive::CycleOutcome::Stopped);
                 if let Some(head) = committed {
                     b.head = head;
+                    b.coverage.clear();
+                    b.no_progress_cycles = 0;
+                    b.clean_sweeps = 0;
                     b.commit_run = None;
                     b.commit_plan = None;
                 }

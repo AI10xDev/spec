@@ -151,6 +151,45 @@ async fn recursive_unanswered_question_blocks_and_preserves_report_for_feedback(
 }
 
 #[tokio::test]
+async fn recursive_builder_with_planned_files_cannot_dispatch_an_integrator() {
+    let root = tempfile::tempdir().unwrap();
+    let a = recursive_fixture(root.path(), 1);
+    fs::write(root.path().join("fixture-planned-paths"), "").unwrap();
+    let d = draft(&a, &Uuid::new_v4().to_string()).await;
+    approve(&a, &d).await;
+    let id = view(&a).await["session"]["cycle"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(finished(&a, &id).await["status"], "completed");
+    handoff::dispatch(&a).await.ok().unwrap();
+    let ticket = handoff::load(&a, &id).ok().flatten().unwrap();
+    assert_eq!(ticket.status, "awaiting_review");
+    assert_eq!(ticket.reason, "invalid_recursive_report");
+    assert!(ticket.child_id.is_none());
+    let response = request(a.clone(), "POST", "/api/maintenance/tick", body!({})).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let state = view(&a).await;
+    assert_eq!(state["session"]["batch"]["status"], "blocked");
+    assert!(
+        state["session"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Builder reported implementation paths")
+    );
+    assert!(
+        state["session"]["report"]
+            .as_str()
+            .unwrap()
+            .contains("source.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("launches")).unwrap(),
+        "builder\n"
+    );
+}
+
+#[tokio::test]
 async fn recursive_tenth_reserved_cycle_never_admits_an_eleventh() {
     let root = tempfile::tempdir().unwrap();
     let a = recursive_fixture(root.path(), 0);
@@ -170,6 +209,36 @@ async fn recursive_tenth_reserved_cycle_never_admits_an_eleventh() {
             .lines()
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn recursive_no_progress_stops_across_restart_without_false_exhaustion() {
+    let root = tempfile::tempdir().unwrap();
+    let a = recursive_fixture(root.path(), 0);
+    fs::write(root.path().join("fixture-stall"), "").unwrap();
+    let d = draft(&a, &Uuid::new_v4().to_string()).await;
+    approve(&a, &d).await;
+    settle_cycle(&a).await;
+    assert_eq!(view(&a).await["session"]["batch"]["no_progress_cycles"], 1);
+
+    let mut restarted = app(root.path());
+    restarted.remote = a.remote.clone();
+    tick(&restarted).await;
+    settle_cycle(&restarted).await;
+    tick(&restarted).await;
+    let v = view(&restarted).await;
+    assert_eq!(v["session"]["status"], "retained");
+    assert_eq!(v["session"]["batch"]["status"], "stalled");
+    assert_eq!(v["session"]["batch"]["clean_sweeps"], 0);
+    assert_eq!(v["session"]["batch"]["completed"], 2);
+    assert_eq!(v["session"]["batch"]["head"], d["session"]["batch"]["head"]);
+    assert!(!v["session"]["bug_review"].as_bool().unwrap());
+    assert!(!v["session"]["performance_review"].as_bool().unwrap());
+    tick(&restarted).await;
+    assert_eq!(
+        fs::read_to_string(root.path().join("launches")).unwrap(),
+        "builder\nbuilder\n"
     );
 }
 
@@ -298,13 +367,15 @@ if snapshot.startswith('Server-generated batch-bound local commit only.'):
     report=json.dumps(result)
 else:
     r=json.loads(snapshot.split('SPEC_RECURSIVE_REPORT_V1\n')[1].split('\n')[0])
-    r['complete']=True
-    for c in r['coverage']: c.update(complete=True,evidence=['Synthetic fixture verification: source integer parsed'])
+    r['complete']=not (Path(os.environ['HOME'])/'fixture-stall').exists()
+    for c in r['coverage']: c.update(complete=r['complete'],evidence=['Synthetic fixture verification: source integer parsed'])
     count=int(Path('source.txt').read_text())
     target=int((Path(os.environ['HOME'])/'fixture-fixes').read_text())
     if stage=='integrator' and count < target:
         Path('source.txt').write_text(str(count+1)); r['files']=['source.txt']
         r['hypotheses']=[dict(id='fixture-'+str(count+1),severity='moderate',claim='Synthetic fixture increment',disposition='resolved',evidence=['Synthetic integer fixture validated'])]
+    if stage=='builder' and (Path(os.environ['HOME'])/'fixture-planned-paths').exists():
+        r['files']=['source.txt']
     if (Path(os.environ['HOME'])/'fixture-question').exists():
         r['questions']=['Which boundary behavior is intended?']; r['validated']=False
     report='SPEC_RECURSIVE_REPORT_V1\n'+json.dumps(r)+'\nEND_SPEC_RECURSIVE_REPORT_V1'
@@ -383,6 +454,7 @@ async fn recursive_two_cumulative_commits_then_two_clean_sweeps_retained_after_r
         settle_cycle(&a).await;
         if n == 0 {
             let s = maintenance::load(&a).ok().unwrap().unwrap();
+            assert!(s.batch.as_ref().unwrap().coverage.is_empty());
             let status = root
                 .path()
                 .join(".spec-isolated")

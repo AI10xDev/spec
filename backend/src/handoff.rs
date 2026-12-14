@@ -38,6 +38,13 @@ pub(super) struct Assessment {
     validation_available: bool,
     human_review_required: bool,
 }
+
+impl Assessment {
+    pub(super) fn proposes_implementation(&self) -> bool {
+        !self.scope.is_empty() && !self.acceptance.is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Readiness {
@@ -334,13 +341,16 @@ pub(super) fn require_adaptive(app: &App, job: &Job) -> Result<()> {
         ));
     }
     let report = workflow::report(job).unwrap();
-    let (status, reason) = match parse(&report, &job.id, job.snapshot.as_deref().unwrap()) {
+    let (mut status, mut reason) = match parse(&report, &job.id, job.snapshot.as_deref().unwrap()) {
         Ok(a) if run_binding::remote(app, job).is_ok_and(|r| a.workspace == r.directory) => {
             decision(&a)
         }
         Ok(_) => ("awaiting_review", "workspace_binding_mismatch"),
         Err(reason) => ("awaiting_review", reason),
     };
+    if status == "eligible" && recursive::validate_builder_handoff(app, job, &report).is_err() {
+        (status, reason) = ("awaiting_review", "invalid_recursive_report");
+    }
     let hash = digest(&report);
     if t.report_sha256.as_ref().is_some_and(|old| old != &hash) {
         revoke(app, &job.id, "report_changed")?;

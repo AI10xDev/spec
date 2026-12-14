@@ -15,6 +15,10 @@ home = Path.home()
 stage = os.environ['SPEC_BUILD_STAGE']
 mode = os.environ['SPEC_TEST_REPOSITORY_MODE']
 snapshot = Path(sys.argv[1]).read_text()
+assert os.environ['SPEC_BUILD_RECURSIVE'] == '1'
+instructions = Path(os.environ['SPEC_BUILD_INSTRUCTIONS_FILE']).read_text()
+assert 'Retained cycle context:' in instructions
+assert 'Prior-output review is required before planning:' not in instructions
 Path(os.environ['SPEC_BUILD_SESSION_FILE']).write_text('ses_Fixture123\n')
 
 
@@ -28,6 +32,7 @@ def wait_for(marker):
 
 
 if snapshot.startswith('Server-generated batch-bound local commit only.'):
+    assert 'run only its approved commit procedure and finish' in instructions
     print('Fixture committing the validated local patch', flush=True)
     wait_for('allow-commit')
     request = json.loads(snapshot.split('REQUEST_JSON\n')[1].split('\nHELPER_PYTHON')[0])
@@ -60,19 +65,28 @@ else:
     record['complete'] = clean
     for coverage in record['coverage']:
         coverage.update(complete=clean, evidence=['Fixture observed committed repository content'])
+    if mode == 'abort' and iteration == 1:
+        record['coverage'][0]['complete'] = True
+    if mode == 'stalled':
+        for coverage in record['coverage']:
+            coverage['evidence'] = [f'Fixture repeated the same observation in cycle {iteration}']
+    if mode == 'review':
+        record['hypotheses'] = [{'id': 'counter', 'severity': 'moderate', 'claim': 'Fixture finding requiring review',
+                                 'disposition': 'open', 'evidence': ['Fixture observed counter 0']}]
     if stage == 'integrator':
         assert mode == 'passing' and iteration == 1 and before == '0'
         Path('counter.txt').write_text('1\n')
-        record['files'] = ['counter.txt']
+        Path('change-note.txt').write_text('Fixture verified the counter change.\n')
+        record['files'] = ['counter.txt', 'change-note.txt']  # Deliberately not in Git's path order.
         record['hypotheses'] = [{'id': 'counter', 'severity': 'moderate', 'claim': 'Fixture counter',
                                  'disposition': 'resolved', 'evidence': ['Fixture validated 1']}]
     report = 'SPEC_RECURSIVE_REPORT_V1\n' + json.dumps(record) + '\nEND_SPEC_RECURSIVE_REPORT_V1'
-    if stage == 'builder' and mode == 'passing' and iteration == 1:
-        instructions = Path(os.environ['SPEC_BUILD_INSTRUCTIONS_FILE']).read_text()
+    if stage == 'builder' and mode in ('passing', 'review') and iteration == 1:
+        assert 'the retained Builder must leave the checkout unchanged' in instructions
         assessment = json.loads(instructions.split('SPEC_HANDOFF_ASSESSMENT_V1\n')[1].split('\n')[0])
         assessment.update(risk='low', scope=['Fixture counter'], acceptance=['Counter reads 1'],
                           checks_planned=['Read counter'], checks_observed=['Counter reads 0'],
-                          side_effects=[], reversible=True, validation_available=True, human_review_required=False)
+                          side_effects=[], reversible=True, validation_available=True, human_review_required=mode == 'review')
         report += '\nSPEC_HANDOFF_ASSESSMENT_V1\n' + json.dumps(assessment) + '\nEND_SPEC_HANDOFF_ASSESSMENT_V1'
 
 Path(os.environ['SPEC_BUILD_RESULT_FILE']).write_text(json.dumps({

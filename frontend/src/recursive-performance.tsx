@@ -7,6 +7,7 @@ export type FocusedSpec = { name: string; revision: string | null; dirty: boolea
 export type RecursiveBatch = {
   id: string; status: string; head: string; scope: string[]; author_name: string; author_email: string
   reserved: number; completed: number; deadline: number; clean_sweeps: number; ledger_revision: number
+  no_progress_cycles?: number
   binding: { task: { base: string }; repository_url?: string }; feedback: { id: string; text: string; consumed: boolean }[]
   coverage: { area: string; complete: boolean; evidence: string[] }[]
   hypotheses: { id: string; severity: string; claim: string; disposition: string; evidence: string[] }[]
@@ -74,6 +75,7 @@ export function RecursivePerformance({ api, view, focused, unsavedNames, readErr
     </div>
     {b && <p role="status" aria-label="Batch progress">Batch: {b.status} · {b.completed}/{b.reserved} cycles settled/reserved · clean sweeps {b.clean_sweeps}/2 · {b.deadline ? `deadline ${new Date(b.deadline * 1000).toLocaleString()}` : "not approved"}<br />Base: <code>{b.binding.task.base}</code><br />Task HEAD: <code>{b.head}</code></p>}
     {b && s?.reason && <p>{s.reason}</p>}
+    {b?.status === "running" && b.no_progress_cycles === 1 && <p>One cycle made no material progress. A second in a row will pause the batch.</p>}
     {repository && b?.status === "running" && s?.status === "waiting" && b.reserved === 0 && !view.cycle_wait && <p>Preparing the pinned repository for the first cycle…</p>}
     {readError && <p role="alert">{readError}</p>}
     {children}

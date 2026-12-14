@@ -518,6 +518,16 @@ describe("spec supervisor orchestration", () => {
     expect(permissions("builder").findLast((rule) => rule.action === "edit")?.effect).toBe("allow")
   })
 
+  test("a retained Builder finishes with a report instead of waiting or replaying old work", async () => {
+    const server = peer({ onlyModel: astra })
+    expect((await server.run({ retainedTask: true })).report).toBe(report)
+    const prompt = JSON.stringify(server.calls.find((call) => call.route === `/api/session/${server.ids.builder}/prompt`)?.body)
+    expect(prompt).toContain("Do not edit the checkout or reread earlier transcripts")
+    expect(prompt).toContain("Do not wait in this session for approval")
+    expect(prompt).not.toContain("MAY edit preliminary")
+    expect(prompt).not.toContain("for explicit user approval in Spec")
+  })
+
   test("integrator requires the original builder handoff even when resuming, before transport or claims", async () => {
     for (const builderSessionID of [undefined, "ses_followup"]) {
       const server = peer()
@@ -1496,6 +1506,7 @@ describe("policy and private session handoff", () => {
     expect(env.SPEC_BUILD_SESSION_FILE).toBeUndefined()
     expect(env.SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE).toBeUndefined()
     expect(env.SPEC_BUILD_NO_ROLLOVER).toBeUndefined()
+    expect(env.SPEC_BUILD_RECURSIVE).toBeUndefined()
     expect(env.SPEC_BUILD_SUPERVISED).toBe("1")
     expect(env.OPENCODE_CONFIG_DIR).toBe("/private/config")
   })

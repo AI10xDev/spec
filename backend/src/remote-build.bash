@@ -22,6 +22,7 @@ stage=${13:-}
 handoff_bytes=${14:-0}
 original_snapshot_bytes=${18:-0}
 unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE
+unset SPEC_BUILD_RECURSIVE
 [[ $handoff_bytes =~ ^(0|[1-9][0-9]{0,5})$ ]] && (( handoff_bytes <= 738304 )) || exit 125
 [[ $original_snapshot_bytes =~ ^(0|[1-9][0-9]{0,5})$ ]] && (( original_snapshot_bytes <= 122880 )) || exit 125
 [[ $original_snapshot_bytes == 0 || $mode == continue ]] || exit 125
@@ -333,7 +334,7 @@ if [[ $admission_mode == isolated ]]; then
         python3 -I -B -c 'import json,sys; ns={"__name__":"task_protocol"}; exec(sys.argv[1],ns); ns["setup"](sys.argv[2],json.loads(sys.argv[3]),sys.argv[4])' "$task_helper" "$PWD" "$task_binding" "$5" || reject 'Retained task setup/reconciliation failed.'
         # These workflows include one-shot commits and publication. Never
         # automatically transfer an interrupted action to a new session.
-        export SPEC_BUILD_NO_ROLLOVER=1
+        export SPEC_BUILD_NO_ROLLOVER=1 SPEC_BUILD_RECURSIVE=1
     else
         [[ ! -e $registry/retained-$checkout_id && ! -L $registry/retained-$checkout_id && ! -e .spec-runs/task-v1.json && ! -L .spec-runs/task-v1.json ]] || reject 'Retained checkout requires recursive launch protocol.'
     fi

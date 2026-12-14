@@ -427,6 +427,7 @@ export async function coordinate(input: {
   handoff?: BuildResult
   policy: Policy
   disableRollover?: boolean
+  retainedTask?: boolean
   transport: Transport
   agents: Record<Role, string>
   builderSessionID?: string
@@ -1033,8 +1034,15 @@ export async function coordinate(input: {
       if (!signal.aborted) advisoryFailure(error)
     }).finally(() => clearTimeout(advisoryTimer))
     launch(advice)
+    const stageScope = input.retainedTask
+      ? stage === "builder"
+        ? "Perform one bounded review in the retained checkout. Do not edit the checkout or reread earlier transcripts. Finish with the cycle report and any concrete handoff so the Spec backend can apply its existing gate. Do not wait in this session for approval."
+        : "Follow the exact retained-stage instructions and approved handoff. Implement and verify only the eligible change, or perform only the exact commit procedure on a commit-only invocation. Do not resume previous investigations."
+      : stage === "builder"
+        ? "Perform an exploration and planning sweep, not end-to-end feature implementation. You MAY edit preliminary unit/smoke tests and run experiments; this is NOT read-only. Explore the existing code, establish evidence, outline the implementation and validation plan, and identify risks and blockers. Stop with a concrete handoff for explicit user approval in Spec before a fresh Integrator session implements the feature."
+        : "Further explore the workspace and approved handoff, then implement pending snapshot requirements end-to-end, including integration and verification. Do not assume the builder's experiments prove correctness."
     const builderPrompt =
-      `${context}\nYou are ${models.builder.id}, the ${label}. Read AGENTS.md. ${stage === "builder" ? "Perform an exploration and planning sweep, not end-to-end feature implementation. You MAY edit preliminary unit/smoke tests and run experiments; this is NOT read-only. Explore the existing code, establish evidence, outline the implementation and validation plan, and identify risks and blockers. Stop with a concrete handoff for explicit user approval in Spec before a fresh Integrator session implements the feature." : "Further explore the workspace and approved handoff, then implement pending snapshot requirements end-to-end, including integration and verification. Do not assume the builder's experiments prove correctness."} Completed spec lines start with a single '# ' outside code blocks; preserve them as context. Work only in this workspace. Read/edit are allowed; other permitted tool requests receive automatic once for this executing session and stage, never persistent grants. The supervisor is advisory only and cannot block your work. Never delegate tasks, switch models, or persist grants. Follow host advisory constraints, which are not a sandbox. Questions are NOT auto-answered: rejection means user input is required. Report the exact question, options and blocker in your final report for Spec UI user followup; never invent an answer or interpret rejection as approval. For multi-step work, initialize or reconcile structured todos with todowrite for this sweep and maintain them through verification. Todo writes are bookkeeping, not authorization for future actions. Prior completed lists are history, not this sweep's progress. Finish with a concrete report including explored files, edits, experiments/checks and results, plan and blockers, at most 120 KiB UTF-8; preserve any requested SPEC_BUILD_MEMORY_V1 report exactly.` +
+      `${context}\nYou are ${models.builder.id}, the ${label}. Read AGENTS.md. ${stageScope} Completed spec lines start with a single '# ' outside code blocks; preserve them as context. Work only in this workspace. Read/edit tools are available subject to the stage scope; other permitted tool requests receive automatic once for this executing session and stage, never persistent grants. The supervisor is advisory only and cannot block your work. Never delegate tasks, switch models, or persist grants. Follow host advisory constraints, which are not a sandbox. Questions are NOT auto-answered: rejection means user input is required. Report the exact question, options and blocker in your final report for Spec UI user followup; never invent an answer or interpret rejection as approval. For multi-step work, initialize or reconcile structured todos with todowrite for this sweep and maintain them through verification. Todo writes are bookkeeping, not authorization for future actions. Prior completed lists are history, not this sweep's progress. Finish with a concrete report including explored files, edits, experiments/checks and results, plan and blockers, at most 120 KiB UTF-8; preserve any requested SPEC_BUILD_MEMORY_V1 report exactly.` +
       (rolloverPolicy ? "\nThe runner may continue this sweep in a fresh session. Keep the checklist current and mention key paths, edits and check results concisely as you work. Only emit final report markers when the stage is complete." : "")
     async function startBuilder(checkpoint = "") {
       const current = actors.builder
@@ -1274,6 +1282,7 @@ export function childEnvironment(configDirectory: string, password: string) {
     SPEC_BUILD_HANDOFF_FILE: undefined,
     SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE: undefined,
     SPEC_BUILD_NO_ROLLOVER: undefined,
+    SPEC_BUILD_RECURSIVE: undefined,
     SPEC_SESSION_DIR: undefined,
     KIBI_SPEC_SESSION: undefined,
     OPENCODE_CONFIG_CONTENT: undefined,
@@ -1398,6 +1407,7 @@ export async function run(directory: string, snapshot: string, builderSessionID?
       instructions,
       policy: loaded.policy,
       disableRollover: process.env.SPEC_BUILD_NO_ROLLOVER === "1",
+      retainedTask: process.env.SPEC_BUILD_RECURSIVE === "1",
       agents,
       builderSessionID,
       transport: httpTransport(url, {

@@ -88,9 +88,12 @@ exact approved area list. Failed validation, unanswered questions, missing/malfo
 reports, unexpected artifacts and unavailable tools block admission, not exhaustion.
 
 Both stage prompts request a strict unfenced `SPEC_RECURSIVE_REPORT_V1` JSON record.
-It binds the cycle ID, ledger revision and task HEAD. Changes must name the exact
-artifact paths and resolve an evidence-backed hypothesis. The backend independently
-inspects the artifact, but test observations and hypothesis dispositions remain
+It binds the cycle ID, ledger revision and task HEAD. The Builder reports checks
+and findings, not planned changes in `files`. A proposed fix that requires review
+pauses with its report instead of launching another Builder. The eligible
+Integrator must report the exact artifact file set, in any order and without
+duplicates, and resolve an evidence-backed hypothesis. The backend independently
+inspects the patch, but test observations and hypothesis dispositions remain
 **unverified agent claims**, not machine-attested correctness or performance evidence.
 No benchmark improvement is inferred from a process exit or a summary.
 
@@ -104,6 +107,13 @@ Scoped exhaustion requires complete evidence-backed coverage, no open hypotheses
 and **two consecutive complete clean verification sweeps** at the current task HEAD.
 New findings, feedback and committed changes reset the streak. This is exhaustion
 within the reviewed scope, not proof that no bugs exist.
+
+If two consecutive cycles produce neither a clean verification sweep nor new
+progress (completed coverage, a new finding, or a changed disposition), the
+batch stops as **stalled**. Rewording evidence alone does not count as progress.
+Partial reports keep previously completed coverage at the same HEAD; a committed
+change clears it for verification at the new HEAD. A stall retains the reports
+and is not exhaustion or a completed fix.
 
 `Session rollover depth limit reached` is an execution-host stop **inside a stage**,
 not the ten-cycle limit. A failed stage without a valid report blocks the batch

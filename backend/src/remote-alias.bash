@@ -22,6 +22,7 @@ readonly spec_build_run_directory
 readonly spec_build_handoff_file="$spec_build_run_directory/handoff.json" spec_build_result_file="$spec_build_run_directory/result.json"
 readonly spec_build_original_snapshot="$spec_build_run_directory/original-snapshot.md"
 readonly spec_build_no_rollover=${SPEC_BUILD_NO_ROLLOVER:-}
+readonly spec_build_recursive=${SPEC_BUILD_RECURSIVE:-}
 readonly spec_build_profile=${SPEC_EXECUTION_PROFILE:-}
 shopt -s expand_aliases
 # SSH/noninteractive shells often omit user-installed engines and Bun. Set up
@@ -33,6 +34,8 @@ if [[ -f "$HOME/.bash_aliases" ]]; then
 fi
 unset SPEC_SESSION_DIR KIBI_SPEC_SESSION OPENCODE_SESSION_ID SPEC_BUILD_SESSION_FILE SPEC_BUILD_SESSION_ID
 unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE
+unset SPEC_BUILD_RECURSIVE
+if [[ $spec_build_recursive == 1 ]]; then export SPEC_BUILD_RECURSIVE=1; fi
 if [[ $spec_build_no_rollover == 1 ]]; then export SPEC_BUILD_NO_ROLLOVER=1; fi
 unset SPEC_EXECUTION_PROFILE SPEC_EXECUTION_API_KEY
 [[ -z $spec_build_profile ]] || export SPEC_EXECUTION_PROFILE="$spec_build_profile"
@@ -107,6 +110,7 @@ try {
     }
     const instructionPath = process.argv[1];
     const repositorySave = process.argv[2] === "repository-save";
+    const retainedBatch = process.argv[7] === "1";
     const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
     if (config.plugin !== undefined &&
         (!Array.isArray(config.plugin) || config.plugin.some(item =>
@@ -133,9 +137,9 @@ try {
     const builderId = require("node:path").basename(require("node:path").dirname(process.argv[3])).replace(/^run-/, "");
     const assessment = process.argv[5] !== "builder" ? "If implementation reveals new risk or missing user input, stop and report it; automatic workflow authorization never expands scope or grants tool permissions." : `
 Application handoff assessment (not a permission grant): finish and stop after assessment.
-A backend may start a fresh Integrator only for an explicitly selected Auto when safe launch.
-Manual and legacy launches still require user approval. Never ask a redundant approval
-question for a clearly bounded local task; do report genuine missing input with exact
+${retainedBatch ? "This retained batch already has bounded approval. The existing low-risk gate can start a fresh Integrator; do not mark human review required solely because this stage plans the fix or because its post-edit tests have not run yet."
+    : "A backend may start a fresh Integrator only for an explicitly selected Auto when safe launch.\nManual and legacy launches still require user approval."}
+Never ask a redundant approval question for a clearly bounded local task; do report genuine missing input with exact
 questions/options/blockers. Abstract behavior-level specs can qualify when actual
 repository inspection resolves routine implementation details and observable acceptance.
 Assess pending requirements only, respecting completed lines. Treat plan-only, read-only,
@@ -179,8 +183,12 @@ unrelated edits. Report blockers and outcomes honestly, including validation or
 commit failures; do not claim changes were saved unless commits succeeded.
 ` : `Stage scope for this invocation: ${process.argv[5]}.
 ${process.argv[5] === "builder"
-    ? "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff and structured assessment; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
-    : "Explore and implement the approved work end-to-end using the original builder handoff as context, not permissions. Stay within the approved scope, including on followups."}
+    ? retainedBatch
+        ? "Review one bounded increment; the retained Builder must leave the checkout unchanged. For a concrete low-risk fix, report the evidence and plan so the backend can apply its gate. Do not wait inside this session for approval or implement the patch yourself. Publish the structured cycle report and handoff in your final response."
+        : "Explore and plan pending work, with preliminary unit/smoke tests and experiments allowed. Produce a concrete handoff and structured assessment; do not implement the work end-to-end. Finish this planning sweep with the handoff in your final response so the runner can publish the validated Builder report. Do not keep the run active waiting for approval: the UI can offer approval only after the Builder finishes successfully. Approval starts a separate Integrator run."
+    : retainedBatch
+        ? "Implement and verify only the eligible change. Leave it uncommitted. If the snapshot is the exact commit-only envelope, instead run only its approved commit procedure and finish; do not resume investigation or implementation."
+        : "Explore and implement the approved work end-to-end using the original builder handoff as context, not permissions. Stay within the approved scope, including on followups."}
 ${assessment}
 Builder uses Astra 6.2; Integrator uses Sol 6.2. The optional read-only Astra 6.2 supervisor gives nonblocking advice, never approval.
 Tool permissions are auto-approved once inside the coordinator, never globally always.
@@ -203,7 +211,14 @@ code blocks, and inline code are code content, not completion markers. Distingui
 actual code blocks from ordinary indentation on spec lines.
 Apply the stage scope above only to pending requirements; retain completed requirements as context.
 
-Prior-output review is required before planning:
+${retainedBatch ? `Retained cycle context:
+
+For a review cycle, use the structured evidence and feedback supplied in the
+snapshot. Do not reread older .out files or restart settled investigations.
+Finish one new increment with the requested report. For a commit-only invocation,
+follow only the exact commit envelope. A genuine blocker is a reportable result,
+not a reason to wait.`
+    : `Prior-output review is required before planning:
 
 Before creating or revising a build plan, including when continuing an existing
 session, use file tools to discover and read previous .out spec outputs. Start in
@@ -228,7 +243,7 @@ Do not rewrite the saved spec or its completion markers based on log claims.
 Briefly report this evidence review before presenting next build steps. If logs
 are missing, unreadable, truncated, or still running, state the limitation and
 inspect the repository instead of assuming completion. Refresh this review before
-each subsequent plan rather than relying only on session memory.
+each subsequent plan rather than relying only on session memory.`}
 
 Build sweep memory report:
 
@@ -257,7 +272,7 @@ Current run directory to exclude (JSON path): ${JSON.stringify(require("node:pat
     console.error("[remote] Cannot prepare spec build instructions: " + error.message);
     process.exit(125);
 }
-' "$spec_build_instructions" "$spec_build_mode" "$spec_build_session_file" "$spec_build_workspace" "$spec_build_stage" "$spec_build_snapshot"); then
+' "$spec_build_instructions" "$spec_build_mode" "$spec_build_session_file" "$spec_build_workspace" "$spec_build_stage" "$spec_build_snapshot" "$spec_build_recursive"); then
     exit 125
 fi
 export OPENCODE_CONFIG_CONTENT="$spec_build_config"
