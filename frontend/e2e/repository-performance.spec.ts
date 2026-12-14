@@ -126,6 +126,7 @@ async function review(page: Page, checkInvalid = false) {
   await draft.click()
   await expect(dialog).toContainText(`Attached GitHub repository: ${repoURL}`)
   await expect(dialog).toContainText("Batch: draft")
+  await expect(popup.getByRole("region", { name: "Recursive cycle output" })).toContainText("No cycle output yet.")
   expect(await get(page, "files")).toEqual([])
   expect(await access(path.join(home, "launches")).then(() => true, () => false)).toBe(false)
   return { popup, dialog }
@@ -143,6 +144,8 @@ test("pins a GitHub target without any spec, shows live logs and advances throug
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "Unreviewed upstream advance")
   await dialog.getByRole("button", { name: "Approve & run" }).click()
   await expect(popup.getByLabel("Builder output", { exact: true })).toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
+  await expect(popup.getByRole("region", { name: "Recursive cycle output" }).getByLabel("Builder output", { exact: true }))
+    .toContainText("Fixture cycle 1 builder: 0", { timeout: 20000 })
   await expect(dialog.getByRole("status")).toContainText("0/1 cycles settled/reserved")
   const first = (await get<MaintenanceView>(page, "maintenance/sessions")).session!.cycle!.id
   await writeFile(path.join(home, "allow-cycle-1"), "")
