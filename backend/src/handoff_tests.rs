@@ -15,8 +15,8 @@ fn adaptive_parser_and_conservative_decisions() {
         ("readiness", json!("needs_input"), "needs_input"),
         (
             "unresolved",
-            json!(["Which label? A or B? Product choice blocks implementation."]),
-            "needs_input",
+            json!(["The browser checks still need to run in a validation environment."]),
+            "awaiting_review",
         ),
         ("risk", json!("unknown"), "awaiting_review"),
         ("risk", json!("elevated"), "awaiting_review"),

@@ -156,8 +156,12 @@ of publication|deployment|infrastructure|destructive_data|migration|credentials_
 private_data_transfer|toolchain|external_paid_workload|unknown; empty only if all excluded.
 Evidence fields are string arrays (max 32 entries, 2048 UTF-8 bytes each); workspace is a
 nonempty string. scope, acceptance, checks_planned and checks_observed must be nonempty
-for eligibility. Record resolved defaults with reasons; unresolved includes exact input
-questions and options. Keep the JSON at most 16 KiB. No extra fields, duplicate keys or
+for eligibility. Record resolved defaults with reasons. Use needs_input only when
+implementation cannot proceed without a user answer; put the exact questions and options
+in unresolved. If no answer is needed, use ready with an empty unresolved array. Put
+pending validation or review in the report and set validation_available or
+human_review_required as appropriate; needing approval is not missing input.
+Keep the JSON at most 16 KiB. No extra fields, duplicate keys or
 extra assessment sections. Preserve the backend-supplied IDs, digests and versions above.
 `;
     fs.writeFileSync(instructionPath, repositorySave ? `Repository-save invocation, not a spec implementation run:

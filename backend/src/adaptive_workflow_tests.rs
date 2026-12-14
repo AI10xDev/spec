@@ -332,6 +332,78 @@ async fn adaptive_manual_legacy_and_ineligible_assessments_do_not_dispatch() {
     }
 }
 #[tokio::test]
+async fn ready_builder_with_unresolved_validation_allows_only_explicit_approval() {
+    for mode in ["manual", "adaptive", "legacy-adaptive"] {
+        let root = tempfile::tempdir().unwrap();
+        let state = fixture(root.path());
+        enable(
+            &state,
+            body!({"unresolved":["Run browser checks in an equipped environment.", "Separate approval is required; no product input is needed."]}),
+        );
+        let id = if mode == "manual" {
+            start(&state).await
+        } else {
+            adaptive(&state).await
+        };
+        let completed = finished(&state, &id).await;
+        if mode == "legacy-adaptive" {
+            let mut saved =
+                serde_json::to_value(handoff::load(&state, &id).ok().flatten().unwrap()).unwrap();
+            saved["status"] = body!("needs_input");
+            saved["reason"] = body!("unanswered_input");
+            saved["report_sha256"] = body!(handoff::digest(completed["report"].as_str().unwrap()));
+            recovery::atomic(
+                &recovery::directory(&state, false).ok().unwrap(),
+                &format!("handoff-{id}"),
+                &serde_json::to_vec(&saved).unwrap(),
+            )
+            .ok()
+            .unwrap();
+        }
+
+        let mut restarted = app(root.path());
+        restarted.remote = state.remote.clone();
+        handoff::dispatch(&restarted).await.ok().unwrap();
+        let output = finished(&restarted, &id).await;
+        assert_eq!(output["approvable"], true, "{mode}");
+        assert!(output.get("approval_blocker").is_none(), "{mode}: {output}");
+        if mode != "manual" {
+            assert_eq!(output["handoff"]["status"], "awaiting_review", "{mode}");
+            assert_eq!(output["handoff"]["reason"], "insufficient_evidence", "{mode}");
+        }
+        if mode == "legacy-adaptive" {
+            assert_eq!(
+                handoff::load(&restarted, &id).ok().flatten().unwrap().status,
+                "needs_input",
+                "readback must not mutate the old ticket or reactivate automatic intent",
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(root.path().join("launches")).unwrap(),
+            "builder\n",
+            "{mode}"
+        );
+
+        let response = request(
+            restarted.clone(),
+            "POST",
+            &format!("/api/runs/{id}/approve"),
+            body!({}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{mode}");
+        let child = json(response).await["id"].as_str().unwrap().to_owned();
+        assert_eq!(finished(&restarted, &child).await["stage"], "integrator");
+        assert_eq!(ticket(&restarted, &id)["authorization"], "manual");
+        assert_eq!(
+            fs::read_to_string(root.path().join("launches")).unwrap(),
+            "builder\nintegrator\n",
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn adaptive_revocation_does_not_resurrect_after_restore_or_restart() {
     for action in ["pause", "stop", "save", "queue", "remote"] {
         let root = tempfile::tempdir().unwrap();

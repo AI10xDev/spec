@@ -39,9 +39,11 @@ A clear abstract behavior-level spec can qualify: repository inspection may
 resolve routine implementation choices. Required evidence covers workspace,
 bounded scope, observable acceptance, planned checks, observed inspection/checks,
 defaults with reasons, reversibility and validation availability. Unknown or
-contradictory dimensions fall back to review. Genuine missing input has a
-`needs_input` decision and cannot be bypassed by manual approval; revise the
-Builder with the answer. Plan-only/read-only/ask-first instructions require review.
+contradictory dimensions fall back to review. An assessment explicitly marked
+`needs_input` blocks both manual and automatic approval; revise the Builder with
+the answer. A `ready` assessment with unresolved notes requires manual review
+instead. Pending validation and the need for approval are not user questions.
+Plan-only/read-only/ask-first instructions require review.
 Publication, deployment, infrastructure, destructive data operations, migrations,
 credentials/auth/permission changes, private data transfer, substantial toolchain
 changes and additional paid workloads are excluded from low-risk eligibility.

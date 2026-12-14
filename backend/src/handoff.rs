@@ -144,7 +144,7 @@ pub(super) fn parse(
     Ok(a)
 }
 fn decision(a: &Assessment) -> (&'static str, &'static str) {
-    if a.readiness == Readiness::NeedsInput || !a.unresolved.is_empty() {
+    if a.readiness == Readiness::NeedsInput {
         return ("needs_input", "unanswered_input");
     }
     if a.risk != Risk::Low || !a.side_effects.is_empty() || !a.reversible || a.human_review_required
@@ -155,6 +155,7 @@ fn decision(a: &Assessment) -> (&'static str, &'static str) {
         || a.acceptance.is_empty()
         || a.checks_planned.is_empty()
         || a.checks_observed.is_empty()
+        || !a.unresolved.is_empty()
         || !a.validation_available
     {
         return ("awaiting_review", "insufficient_evidence");
@@ -205,6 +206,31 @@ pub(super) fn load(app: &App, id: &str) -> Result<Option<Ticket>> {
     }
     Ok(Some(t))
 }
+
+// Older backends used "needs_input" for any unresolved item, including notes
+// about validation or manual review. Correct the display and explicit claim
+// only for the same verified report; never revive automatic intent.
+fn review_legacy_input(t: &mut Ticket, job: &Job) {
+    if t.mode == Mode::Adaptive
+        && t.status == "needs_input"
+        && t.reason == "unanswered_input"
+        && !t.revoked
+        && t.child_id.is_none()
+        && t.authorization.is_none()
+        && t.builder_id == job.id
+        && let (Some(report), Some(snapshot)) = (workflow::report(job), job.snapshot.as_deref())
+        && t.snapshot_sha256 == digest(snapshot)
+        && t.report_sha256.as_deref() == Some(digest(&report).as_str())
+        && let Ok(a) = parse(&report, &job.id, snapshot)
+        && a.readiness == Readiness::Ready
+        && !a.unresolved.is_empty()
+    {
+        let (status, reason) = decision(&a);
+        t.status = status.into();
+        t.reason = reason.into();
+    }
+}
+
 pub(super) fn view(app: &App, id: &str) -> Result<Option<Ticket>> {
     let mut t = load(app, id)?;
     if t.is_none()
@@ -229,6 +255,11 @@ pub(super) fn view(app: &App, id: &str) -> Result<Option<Ticket>> {
         if t.status == "unknown" {
             t.reason = "launch_interrupted_no_automatic_retry".into();
         }
+    }
+    if let Some(t) = &mut t
+        && t.status == "needs_input"
+    {
+        review_legacy_input(t, &recovery::load(app, id)?);
     }
     Ok(t)
 }
@@ -280,7 +311,7 @@ pub(super) fn available(app: &App, job: &Job) -> Result<bool> {
 }
 pub(super) fn needs_input(job: &Job) -> bool {
     if let (Some(report), Some(snapshot)) = (workflow::report(job), &job.snapshot) {
-        return parse(&report, &job.id, snapshot).is_ok_and(|a| decision(&a).0 == "needs_input");
+        return parse(&report, &job.id, snapshot).is_ok_and(|a| a.readiness == Readiness::NeedsInput);
     }
     false
 }
@@ -340,6 +371,7 @@ pub(super) fn claim(app: &App, job: &Job, child: &str, adaptive: bool) -> Result
         report_sha256: None,
         revoked: false,
     });
+    review_legacy_input(&mut t, job);
     if t.child_id.is_some() || t.status == "needs_input" {
         return Err(Error(
             StatusCode::CONFLICT,
