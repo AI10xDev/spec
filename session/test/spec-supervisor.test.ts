@@ -974,6 +974,10 @@ describe("hierarchical session rollover", () => {
     const depth = peer({ hierarchy: ["budget", "budget", "budget", "complete"] })
     await expect(depth.run({ policy: rolloverPolicy })).rejects.toThrow("Session rollover depth limit reached (2; token-budget)")
     expect(depth.executionIDs).toHaveLength(3)
+    expect(depth.output.filter(({ role, value }) => role === "runner" && value.includes("error=Session rollover depth limit")))
+      .toHaveLength(1)
+    expect(depth.output.some(({ role, value }) => role === "runner" && value.startsWith("Supervisor advisory outcome=")
+      && !value.includes("error=Session rollover depth limit"))).toBe(true)
   })
 
   test("counts late reported usage without publishing a retired session's text", async () => {

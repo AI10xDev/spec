@@ -121,6 +121,11 @@ fn latest_name(name: &str, optimization: bool) -> String {
 }
 
 pub(super) fn set_latest(app: &App, job: &Job) -> Result<()> {
+    // A GitHub attachment has a run label, not an editor document. Its durable
+    // cycle owns stage handoff; never create or overwrite a saved-file pointer.
+    if job.repository_batch() {
+        return Ok(());
+    }
     atomic(
         &directory(app, true)?,
         &latest_name(&job.name, job.optimization),

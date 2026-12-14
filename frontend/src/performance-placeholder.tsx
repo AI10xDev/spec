@@ -5,6 +5,9 @@ import { maintenanceRequest, hasUncertainMaintenanceOperation, markMaintenanceUn
 import type { Milestone } from "./maintenance-publication"
 import { RecursivePerformance } from "./recursive-performance"
 import type { RecursiveBatch, FocusedSpec } from "./recursive-performance"
+import { LogOutput } from "./highlighting"
+import { RecoveryNotice } from "./recovery-notice"
+import type { Output } from "./tabs"
 
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>
 export type MaintenanceSession = {
@@ -14,7 +17,25 @@ export type MaintenanceSession = {
   cycle: { id: string; mode: string } | null; last_run: string | null; report: string | null
   batch?: RecursiveBatch | null
 }
-export type MaintenanceView = { session: MaintenanceSession | null; source: string | null; publication: string; usage: null; milestone?: Milestone | null }
+type CycleOutput = Output & { commit?: boolean }
+export type MaintenanceView = { session: MaintenanceSession | null; source: string | null; publication: string; usage: null; milestone?: Milestone | null; cycle_output?: CycleOutput[] | null }
+
+function RecursiveCycleOutput({ runs, report }: { runs?: CycleOutput[] | null; report: string | null }) {
+  return <section aria-label="Recursive cycle output" className="recursive-cycle-output">
+    <h3>Cycle output</h3>
+    {runs?.map(run => {
+      const stage = run.commit ? "Local commit" : run.stage === "integrator" ? "Integrator" : "Builder"
+      return <div key={run.id}>
+        <h4>{stage} · {run.status}</h4>
+        <RecoveryNotice output={run} />
+        {run.truncated && <p>Showing the latest 32 KiB of output.</p>}
+        <pre className="output" aria-label={`${stage} output`} tabIndex={0}><LogOutput value={run.output} /></pre>
+      </div>
+    })}
+    {!runs?.length && <p>No cycle output yet.</p>}
+    {report && <details><summary>Last cycle report — unverified</summary><pre>{report}</pre></details>}
+  </section>
+}
 
 export function PerformanceButton({ buttonRef, open, disabled, onClick }: {
   buttonRef: Ref<HTMLButtonElement>; open: boolean; disabled: boolean; onClick: () => void
@@ -137,7 +158,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
     <div className="maintenance-heading"><h2 id="performance-heading">Performance</h2><button ref={close} onClick={onClose}>Close Performance</button></div>
     <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} readError={error} onView={next => { sequence.current++; setView(next) }} />
     <p>{session.reason}</p>
-    {session.report && <details><summary>Last cycle report — unverified</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{session.report}</pre></details>}
+    <RecursiveCycleOutput runs={view.cycle_output} report={session.report} />
   </section>
   return <section id="performance-placeholder" className="performance-placeholder" aria-labelledby="performance-heading" onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
@@ -146,7 +167,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
       <h2 id="performance-heading">Performance</h2>
       <button ref={close} type="button" onClick={onClose}>Close Performance</button>
     </div>
-    {view && focused && !session?.bug_review && !session?.performance_review && !session?.cycle && <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} onView={next => { sequence.current++; setView(next) }} />}
+    {view && !session?.bug_review && !session?.performance_review && !session?.cycle && <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} legacyLocked={busy || uncertain} onView={next => { sequence.current++; setView(next) }} />}
     {view && <>
       <div className="maintenance-summary">
         <p role="status">{session?.status ?? "Off"}</p>
@@ -159,7 +180,6 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
       </div>
       {session?.reason && <p>{session.reason}</p>}
     </>}
-    {!focused && <p>Focus and save a spec in the editor, then reopen Performance to prepare a recursive batch. Legacy maintenance controls are separate.</p>}
     <p>Continuous, bounded source reviews. Closing this panel does not stop enabled sessions. Recurring model use can incur costs; there is no cumulative session budget.</p>
     {!view && !error && <p role="status">Loading maintenance state…</p>}
     {error && <p role="alert">{error}</p>}

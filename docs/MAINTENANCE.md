@@ -1,5 +1,8 @@
 # Continuous maintenance — reviewed publication, not activated
 
+This page covers the saved-spec review switches. To attach a GitHub repository
+without a spec and run a bounded batch, see [Recursive Performance](RECURSIVE_MAINTENANCE.md).
+
 Performance provides persistent bug/performance reviews and **separate, exact
 milestone publication review**. Building the application does not install a service,
 start a model workload, approve a publication or select a repository. Both switches

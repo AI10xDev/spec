@@ -246,7 +246,8 @@ if snapshot.startswith('Server-generated batch-bound local commit only.'):
     report=json.dumps(result)
 else:
     r=json.loads(snapshot.split('SPEC_RECURSIVE_REPORT_V1\n')[1].split('\n')[0])
-    for c in r['coverage']: c['evidence']=['Synthetic fixture verification: source integer parsed']
+    r['complete']=True
+    for c in r['coverage']: c.update(complete=True,evidence=['Synthetic fixture verification: source integer parsed'])
     count=int(Path('source.txt').read_text())
     target=int((Path(os.environ['HOME'])/'fixture-fixes').read_text())
     if stage=='integrator' and count < target:

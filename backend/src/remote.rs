@@ -141,17 +141,34 @@ impl Remote {
         // checkout/parent symlink on recovery, Stop, results or retained reads.
         // Failed setup still has useful rejection records, so no ready marker is
         // required here; only launching requires the complete source binding.
-        let script = if let Some((source, id)) = self.directory.rsplit_once("/.spec-isolated/")
+        let mut private = Vec::new();
+        if let Some((root, suffix)) = self.directory.rsplit_once("/.spec-isolated/github/") {
+            let key = suffix.split('/').next().unwrap();
+            if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                private.extend([
+                    format!("{root}/.spec-isolated"),
+                    format!("{root}/.spec-isolated/github"),
+                    format!("{root}/.spec-isolated/github/{key}"),
+                ]);
+            }
+        }
+        if let Some((source, id)) = self.directory.rsplit_once("/.spec-isolated/")
             && uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
         {
+            private.extend([format!("{source}/.spec-isolated"), self.directory.clone()]);
+        }
+        let script = if private.is_empty() {
+            script
+        } else {
             format!(
-                "for p in {} {}; do [ -d \"$p\" ] && [ ! -L \"$p\" ] && [ -O \"$p\" ] && [ \"$(stat -c %a -- \"$p\")\" = 700 ] || exit 125; done; {}",
-                quote(&format!("{source}/.spec-isolated")),
-                quote(&self.directory),
+                "for p in {}; do [ -d \"$p\" ] && [ ! -L \"$p\" ] && [ -O \"$p\" ] && [ \"$(stat -c %a -- \"$p\")\" = 700 ] || exit 125; done; {}",
+                private
+                    .iter()
+                    .map(|p| quote(p))
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 script,
             )
-        } else {
-            script
         };
         let mut command = Command::new(&self.binary);
         command.args([
@@ -768,6 +785,35 @@ impl Remote {
             &serde_json::json!({"operation":operation,"plan":plan}),
         )
         .await
+    }
+
+    pub async fn github_source(&self, url: &str, base: Option<&str>) -> Result<String, String> {
+        let operation = if base.is_some() { "prepare" } else { "head" };
+        let result = self
+            .maintenance_request(
+                include_str!("maintenance-github.py"),
+                &serde_json::json!({"operation":operation,"repository_url":url,"base":base}),
+            )
+            .await
+            .map_err(|_| {
+                if base.is_some() {
+                    "Could not stage the reviewed GitHub commit on the execution host. Check access and free space; the repository was not retargeted."
+                } else {
+                    "Could not read the default branch on the execution host. Check that this is a reachable public GitHub repository."
+                }
+                .to_owned()
+            })?;
+        result["base"]
+            .as_str()
+            .filter(|oid| {
+                oid.len() == 40
+                    && oid
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && base.is_none_or(|expected| expected == *oid)
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| "Invalid GitHub source response".into())
     }
 
     #[allow(clippy::too_many_arguments)]

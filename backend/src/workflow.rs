@@ -111,6 +111,11 @@ fn readiness_blocker(app: &App, job: &Job) -> Result<Option<&'static str>> {
                 "This Builder no longer matches the active maintenance cycle. Review the current maintenance status before approving.",
             ));
         }
+        None if job.repository_batch() => {
+            return Ok(Some(
+                "This repository run is no longer owned by an active Performance cycle.",
+            ));
+        }
         None => match read(&app.root, &job.name) {
             Ok(document) if job.snapshot.as_deref() != Some(document.content.as_str()) => {
                 return Ok(Some(
@@ -130,7 +135,7 @@ fn readiness_blocker(app: &App, job: &Job) -> Result<Option<&'static str>> {
             "A saved build is queued for this Builder. Resolve or cancel the queued revision, then refresh approval status.",
         ));
     }
-    if recovery::latest(app, &job.name)?.as_deref() != Some(&job.id) {
+    if !job.repository_batch() && recovery::latest(app, &job.name)?.as_deref() != Some(&job.id) {
         return Ok(Some(
             "This is no longer the latest run for this spec. Load the latest associated output and review that Builder instead.",
         ));

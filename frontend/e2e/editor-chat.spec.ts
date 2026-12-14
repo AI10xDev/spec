@@ -400,6 +400,7 @@ test("detached Performance and session chat refocus independently without retarg
   const performance = await opened
   const review = performance.getByRole("dialog", { name: "Recursive performance" })
   await expect(review.getByRole("button", { name: "Cancel recursive batch" })).toBeVisible()
+  await review.getByLabel("Batch target").selectOption("spec")
   const captured = review.getByText(`Captured spec: ${name} · revision ${revision.slice(0, 12)}.`)
   await expect(captured).toBeVisible()
   const chat = await openChat(page)

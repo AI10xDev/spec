@@ -1,16 +1,21 @@
 # Recursive Performance — local batches, not live activation
 
-Performance captures the focused editor document **once at click time** and opens a
-compact separate window. Click **Performance** again to focus it. If popups are blocked,
+Performance opens a compact separate window. Its default target is a trusted public
+GitHub repository, such as `https://github.com/ai10xdev/spec`. No saved spec or
+open editor tab is needed. Click **Performance** again to focus it. If popups are blocked,
 use the same controls inline; **Show Performance here** or closing the browser window
 also returns the controls to the workspace without losing the current review. Keep the
 workspace open: it owns the connection and closes the popup on exit.
 
-The Recursive performance dialog shows the saved name/revision, configured execution
-source, scope, limits and commit-only disclosure. Changing tabs does not retarget it.
-Dirty/empty/missing saved text blocks drafting; after saving, use **Close Performance**
-and reopen to capture a new revision. Backend draft and approval checks reject stale
-saved revisions.
+The dialog shows the reviewed repository and pinned commit, execution host, scope
+and limits. It updates the cycle counts, task HEAD, last report and recent Builder,
+Integrator and commit output as the batch runs. The output is a bounded log tail;
+closing or reopening the window has no effect on the batch.
+
+To use the previous saved-spec workflow, explicitly choose **Captured saved spec**.
+Performance captures the focused document once, when opening. Changing tabs does
+not retarget it or the GitHub target. Dirty/empty/missing saved text blocks a
+saved-spec draft; save, close and reopen to capture the new revision.
 
 Opening/closing only reads state; neither launches nor approves work. Existing legacy
 maintenance remains separately available. Its review switches cannot authorize or
@@ -18,13 +23,16 @@ renew recursive batches. Ordinary general chat remains read-only and unchanged.
 
 ## Approve one exact batch
 
-1. Focus and save the spec. Open Performance.
+1. Open **Performance** and paste the root HTTPS GitHub repository URL.
+   Branch, file and issue links, embedded credentials and other hosts are not
+   accepted. Private repositories are not supported by this flow.
 2. Review up to eight coverage areas. Supply an explicit commit author name/email;
    these become command-local Git metadata, not global Git configuration. No author
    identity is guessed from GitHub, credentials or the host user.
-3. **Review recursive batch** creates a durable draft after a read-only source-base
-   check. It does not launch a model. The draft binds source identity/base, saved spec,
-   scope, author, task checkout and a client-generated UUID.
+3. **Review recursive batch** reads the default branch's HEAD from GitHub on the
+   configured execution host. It does not fetch a checkout or launch a model.
+   The durable draft binds the repository URL and exact commit (or the configured
+   source and saved revision), scope, author, task checkout and a client-generated UUID.
 4. **Approve & run** consumes that exact draft/version. It authorizes at most **ten
    reserved cycles or sixty elapsed minutes**, whichever first. A cycle includes its
    Builder, any eligible Integrator, validation and commit settlement. Verification
@@ -33,8 +41,15 @@ renew recursive batches. Ordinary general chat remains read-only and unchanged.
 A backend worker drives only explicitly approved recursive batches every two seconds,
 through the existing serialized maintenance tick gate. Building the application does
 not activate a batch, install a system scheduler or approve legacy review switches.
+For GitHub targets, the host fetches only the reviewed commit into a private source
+cache under `SPEC_SSH_WORKSPACE/.spec-isolated/github/` after approval, then runs in
+an isolated task checkout. It never retargets to a later default-branch commit. The
+fetch uses HTTPS without Git credentials or submodule recursion; no editor file is
+created or associated with the run. Only attach repositories you trust the execution
+host and its agent to inspect and run checks in; this is not a sandbox.
 The existing conservative Builder-to-Integrator assessment gate remains unchanged.
-Generated prompts require Astra, no delegation and the normal one-time tool reviews.
+The coordinator uses Astra for Builder and Sol for Integrator, with no delegation
+and the normal one-time tool reviews.
 Missing inputs and scope/risk expansion are not answered automatically.
 
 Deadlines revoke new admission and request cancellation/reconciliation. They are not
@@ -44,7 +59,11 @@ clock regression relative to the last checkpoint pauses the batch.
 
 ## Evidence and feedback
 
-Each cycle receives the unchanged saved spec, bounded ledger and persisted feedback.
+Each cycle receives the approved target (including the unchanged saved spec when
+applicable), the evidence ledger, and persisted feedback. It performs one bounded
+increment, not the whole batch: an honestly partial report can settle a cycle
+without counting toward scoped exhaustion. Prior run IDs, logs and commit plans
+are not replayed into each prompt.
 Critical, moderate and improvement hypotheses use stable IDs, claims, dispositions
 (open/resolved/rejected) and evidence references. Old unresolved hypotheses cannot be
 removed by omitting them in a later report. Scope coverage is checked against the
@@ -68,6 +87,12 @@ Scoped exhaustion requires complete evidence-backed coverage, no open hypotheses
 and **two consecutive complete clean verification sweeps** at the current task HEAD.
 New findings, feedback and committed changes reset the streak. This is exhaustion
 within the reviewed scope, not proof that no bugs exist.
+
+`Session rollover depth limit reached` is an execution-host stop **inside a stage**,
+not the ten-cycle limit. A failed stage without a valid report blocks the batch
+instead of starting another cycle or inferring missing evidence. Inspect the popup
+output and retained work, then review a narrower batch if appropriate. No browser
+action changes or bypasses the [trusted runner policy](SUPERVISED_BUILDS.md#bounded-session-rollover).
 
 ## Cumulative local commits only
 
@@ -118,7 +143,7 @@ unchanged. Partial/corrupt task setup fails closed instead of falling back to le
 launch or cleanup. This is cooperative same-user ownership, **not a security sandbox**.
 
 A new explicit draft/approval can renew a reconciled retained task with unchanged
-scope/spec/source/base, keeping cumulative HEAD and ledger. A changed scope or binding
+scope/target/source/base, keeping cumulative HEAD and ledger. A changed scope or binding
 creates a new isolated task while preserving/archive-recording the prior one. Historical
 batch UUIDs cannot be reused. Stop/reconcile before renewal; it is not automatic.
 
@@ -132,13 +157,15 @@ these records or use a separately reviewed archival/retention-release procedure.
 ## API and offline validation
 
 Authenticated endpoints:
-- `POST /api/maintenance/recursive/draft`: exact draft UUID/version/spec/scope/author.
+- `POST /api/maintenance/recursive/draft`: draft UUID/version/scope/author and
+  either `repository_url` or the saved `name` and `revision`.
 - `POST /api/maintenance/recursive/approve`: draft UUID/version.
 - `POST /api/maintenance/recursive/feedback`: batch UUID/version/message UUID/text,
   optional `scope_change`.
 - `POST /api/maintenance/recursive/cancel`: exact batch/draft UUID, including unknown
   pending drafts. No stale version is required to revoke that specific batch.
-- Existing `GET /api/maintenance/sessions` exposes additive `session.batch` state.
+- Existing `GET /api/maintenance/sessions` exposes additive `session.batch` state
+  and `cycle_output` with recent owned stage logs.
 
 Local fixture commands (no real providers or GitHub):
 
@@ -147,9 +174,11 @@ cd frontend
 bun run typecheck
 bun run test:unit
 bun run build
-bunx --no-install playwright test e2e/recursive-performance.spec.ts
 cd ../backend
+cargo build --locked --offline
 cargo test --locked --offline recursive_ -- --test-threads=1
+cd ../frontend
+bunx --no-install playwright test e2e/recursive-performance.spec.ts e2e/repository-performance.spec.ts
 cd ..
 python3 -B scripts/test-recursive-task.py
 python3 -B scripts/test-maintenance.py
@@ -157,5 +186,7 @@ python3 -B scripts/check-performance-archive.py
 ```
 
 Runtime use requires the configured execution host, its staged runner, normal
-coordinator review and operator approval of a specific batch. No live-runtime,
-provider-cost, deployment or publication validation is implied by fixture passes.
+coordinator review and operator approval of a specific batch. Set
+`SPEC_TEST_PUBLIC_GITHUB=1` to run the opt-in Playwright smoke test against the
+actual public `AI10xDev/spec` source; the test still uses fixture model stages,
+does not execute repository code, and never publishes upstream.

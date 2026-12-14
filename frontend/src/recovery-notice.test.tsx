@@ -58,6 +58,25 @@ describe("runner deadline diagnostics", () => {
   })
 })
 
+describe("runner rollover diagnostics", () => {
+  const output = {
+    ...deadlineOutput,
+    stage: "builder" as const,
+    output: '[runner ses_fixture] "Builder outcome=aborted reportedTokens=663568 usage=unresolved error=Session rollover depth limit reached (2; token-budget)"\n',
+  }
+  it("explains the executing stage's limit without treating it as a cycle limit", () => {
+    const html = renderToStaticMarkup(<RecoveryNotice output={output} />)
+    expect(html).toContain("Runner rollover diagnostic")
+    expect(html).toContain("2 successors (per-session token budget)")
+    expect(html).toContain("separate from the number of Performance cycles")
+    expect(html).not.toContain("Runner deadline diagnostic")
+  })
+  it("does not attribute a copied legacy error on the advisory line to the Builder", () => {
+    const log = output.output.replace("Builder outcome=aborted", "Supervisor advisory outcome=advised")
+    expect(renderToStaticMarkup(<RecoveryNotice output={{ ...output, output: log }} />)).toBe("")
+  })
+})
+
 describe("Integrator failure guidance", () => {
   const failed: Output = { ...deadlineOutput, output: '[runner ses_fixture] "Integrator outcome=aborted reportedTokens=6859 usage=unresolved error=Integrator (azure/gpt-6.2-sol) failed: {\\"type\\":\\"unknown\\",\\"message\\":\\"private provider detail\\"}"\n' }
   it("uses confirmed status without repeating or classifying the provider payload", () => {

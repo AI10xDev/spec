@@ -220,8 +220,8 @@ editing.
 Staged builds and continuations require **`azure/gpt-6.2-astra` for Builder and `azure/gpt-6.2-sol` for Integrator** on the remote host
 and reject selected single-model execution profiles. Clear the selected profile
 with **Reset to environment** before staged builds; this does not configure remote
-stage models for you. Repository-save, Optimize and Performance keep their separate
-provider behavior.
+stage models for you. Recursive Performance uses these staged models; repository
+save and Optimize have separate execution requirements.
 
 For remote runs, a saved AI profile, including its API key, is sent over SSH to a
 private temporary file on the server. Trust that server and the account running
@@ -422,7 +422,12 @@ support.
 
 ## Performance button
 
-Performance is now a local replacement placeholder: click to open, Close or Escape
-to dismiss. It makes no requests and starts no work. The previous Gemma launcher
-and project search are retired; see [retirement and legacy optimizer](PERFORMANCE.md)
-and the [source archive](archive/performance/README.md).
+Open **Performance**, paste a trusted public GitHub link, and review the pinned
+commit before choosing **Approve & run**. No saved spec is needed. With a
+configured execution host, the popup shows iteration progress and output while
+the approved batch runs. Changes stay on an isolated task branch; nothing is
+pushed. See [Recursive Performance](docs/RECURSIVE_MAINTENANCE.md) for limits and
+the saved-spec alternative.
+
+The previous Gemma launcher and project search are retired; see
+[retirement and legacy optimizer](PERFORMANCE.md) and the [source archive](archive/performance/README.md).

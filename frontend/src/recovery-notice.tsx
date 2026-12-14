@@ -5,8 +5,9 @@ type RecoveryOutput = Pick<Output, "status" | "recoverable"> & Partial<Pick<Outp
 
 // This is a log diagnostic only, never authoritative run status or permission to
 // retry. Match the runner's final summary, not arbitrary error prose or examples.
-function deadlineRole(output: RecoveryOutput): string | null {
-  if (!output.output?.includes("Run deadline exceeded") || (output.status === "completed" && !output.recoverable)) return null
+function runnerAbort(output: RecoveryOutput) {
+  if (!output.output || (output.status === "completed" && !output.recoverable) ||
+    (!output.output.includes("Run deadline exceeded") && !output.output.includes("Session rollover depth limit reached"))) return null
   let fence = ""
   for (const raw of normalizeTerminal(output.output).split("\n")) {
     const line = raw.replace(/\r$/, "")
@@ -16,8 +17,8 @@ function deadlineRole(output: RecoveryOutput): string | null {
       continue
     }
     if (delimiter) { fence = delimiter[1]; continue }
-    const summary = /^\[runner ses_[A-Za-z0-9_-]+\] "(Builder|Integrator) outcome=aborted reportedTokens=[0-9]+ usage=unresolved error=Run deadline exceeded"$/.exec(line)
-    if (summary && (!output.stage || output.stage === summary[1].toLowerCase())) return summary[1]
+    const summary = /^\[runner ses_[A-Za-z0-9_-]+\] "(Builder|Integrator) outcome=aborted reportedTokens=[0-9]+ usage=unresolved error=(Run deadline exceeded|Session rollover depth limit reached \(([0-9]+); (token-budget|context-limit)\))"$/.exec(line)
+    if (summary && (!output.stage || output.stage === summary[1].toLowerCase())) return { role: summary[1], reason: summary[4], depth: summary[3] }
   }
   return null
 }
@@ -43,15 +44,19 @@ function integratorFailureHint(log: string) {
 }
 
 export function RecoveryNotice({ output }: { output: RecoveryOutput }) {
-  const role = deadlineRole(output)
+  const abort = runnerAbort(output)
   return <>
-    {role && <section className="hint" role="status" aria-label="Runner deadline diagnostic">
-      <p>{role} runner reports an execution-deadline abort. This is a runner-policy timeout, not an SSH broken-pipe diagnosis. The outer supervisor's keep-alive does not disable the inner runner's deadline.</p>
+    {abort && !abort.reason && <section className="hint" role="status" aria-label="Runner deadline diagnostic">
+      <p>{abort.role} runner reports an execution-deadline abort. This is a runner-policy timeout, not an SSH broken-pipe diagnosis. The outer supervisor's keep-alive does not disable the inner runner's deadline.</p>
       {output.recoverable && <p>Remote completion is still unconfirmed. Load nohup output to check the final run status; reconnecting alone cannot resume an aborted runner.</p>}
       <p>Before any explicitly authorized new attempt, ask the execution-host owner to review <code>runTimeoutMs</code> in the trusted runtime <code>Agent.md</code>. Inspect partial edits and retained session claims first. Loading output does not retry execution or change that policy.</p>
       <p>Token usage is unresolved: the reported count is incomplete usage, not a token-limit error or a final billing total.</p>
     </section>}
-    {!role && output.stage === "integrator" && output.status === "failed (exit status: 1)" && output.recoverable === false && !output.transportUnavailable &&
+    {abort?.reason && <section className="hint" role="status" aria-label="Runner rollover diagnostic">
+      <p>{abort.role} reached the session rollover limit after {abort.depth} {abort.depth === "1" ? "successor" : "successors"} ({abort.reason === "token-budget" ? "per-session token budget" : "context limit"}). This limit is separate from the number of Performance cycles.</p>
+      <p>Inspect the output and any retained work, then narrow the scope before approving another run. Loading the log does not retry the run; usage reported on abort is incomplete.</p>
+    </section>}
+    {!abort && output.stage === "integrator" && output.status === "failed (exit status: 1)" && output.recoverable === false && !output.transportUnavailable &&
       <section className="hint" aria-label="Integrator failure guidance">
         <p>{integratorFailureHint(output.output ?? "")}</p>
         <p>Inspect any partial edits before starting another attempt. Loading nohup output reads the log without retrying the run.</p>

@@ -81,7 +81,7 @@ struct Source {
 }
 
 // Validate raw text, before URL parsing can normalize dot segments or credentials.
-fn repository(value: &str) -> Result<String> {
+pub(super) fn repository(value: &str) -> Result<String> {
     let Some(path) = value.strip_prefix("https://github.com/") else {
         return Err(invalid(
             "Use public https://github.com/owner/repo URLs only",

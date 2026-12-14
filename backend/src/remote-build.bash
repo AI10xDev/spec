@@ -310,7 +310,9 @@ if [[ $admission_mode == isolated ]]; then
     base=$(git -C "$source_project" rev-parse --verify 'HEAD^{commit}') || reject 'Source has no base commit.'
     if [[ -n $isolated_new ]]; then
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c init.templateDir= init -q . || reject 'Cannot initialize isolated checkout.'
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -c protocol.file.allow=always fetch -q --no-tags "$source_project" "$base" || reject 'Cannot copy source commit.'
+        # A GitHub attachment uses a shallow immutable source; propagate its
+        # shallow boundary while copying only Git objects, not its config.
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null -c protocol.file.allow=always fetch -q --no-tags --update-shallow "$source_project" "$base" || reject 'Cannot copy source commit.'
         # Never let source-controlled content overwrite harness metadata.
         reserved=$(git ls-tree --name-only "$base" -- .spec-runs .spec-isolated .spec-isolated-source .spec-isolated-source.tmp) || reject 'Cannot inspect source tree.'
         [[ -z $reserved ]] || reject 'Source tracks reserved execution paths.'

@@ -132,6 +132,17 @@ pub(super) fn load(app: &App) -> Result<Option<Session>> {
     recovery::valid_id(&s.id)?;
     if let Some(batch) = &s.batch {
         recursive::validate(batch)?;
+        let task = batch.binding.task.as_ref().unwrap();
+        if task.session != s.id
+            || s.cycle.as_ref().is_some_and(|c| c.binding != batch.binding)
+            || batch
+                .binding
+                .repository_url
+                .as_ref()
+                .is_some_and(|url| s.revision != recursive::repository_revision(url, &task.base))
+        {
+            return Err(invalid("Invalid recursive target binding"));
+        }
     }
     validate(&s.name)?;
     let hash = |x: &str| x.len() == 64 && x.bytes().all(|b| b.is_ascii_hexdigit());
@@ -162,7 +173,22 @@ pub(super) fn binding_current(app: &App, s: &Session) -> bool {
     app.remote
         .as_ref()
         .is_some_and(|r| r.identity() == s.source_identity)
-        && read(&app.root, &s.name).is_ok_and(|d| d.revision == s.revision)
+        && (s
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.binding.repository_url.is_some())
+            || read(&app.root, &s.name).is_ok_and(|d| d.revision == s.revision))
+}
+
+fn source(app: &App, s: &Session) -> Result<Remote> {
+    let remote = app
+        .remote
+        .as_ref()
+        .ok_or_else(|| conflict("Source unavailable"))?;
+    match &s.batch {
+        Some(b) => b.binding.source(remote),
+        None => Ok(remote.clone()),
+    }
 }
 pub(super) fn child(app: &App, c: &Cycle) -> Result<Option<String>> {
     Ok(handoff::load(app, &c.id)?.and_then(|t| t.child_id))
@@ -260,8 +286,47 @@ pub(super) async fn get(State(app): State<App>) -> Result<Json<serde_json::Value
         .map(|id| publication::load(&app, id))
         .transpose()?
         .flatten();
+    let cycle_output = session.as_ref().and_then(|s| {
+        s.batch.as_ref().map(|b| {
+            let mut ids = Vec::new();
+            if let Some(c) = &s.cycle {
+                ids.push(c.id.clone());
+                ids.extend(child(&app, c).ok().flatten());
+                ids.extend(b.commit_run.clone());
+            } else {
+                ids.extend(s.last_run.clone());
+            }
+            // Observe existing output only; the workers own recovery, so watching
+            // the popup neither contacts SSH nor holds the tick gate.
+            ids.iter()
+                .filter_map(|id| {
+                    const LOG_TAIL: usize = 32 * 1024;
+                    let view = |job: &Job| {
+                        let start = job.output.len().saturating_sub(LOG_TAIL);
+                        let tail: Vec<_> = job.output.iter().skip(start).copied().collect();
+                        serde_json::json!({
+                            "id": id, "name": job.name, "stage": job.stage,
+                            "commit": publication::terminal(job),
+                            "status": job.status, "recoverable": job.recover || job.attached,
+                            "truncated": job.truncated || start > 0,
+                            "output": String::from_utf8_lossy(&tail),
+                        })
+                    };
+                    let cached = app
+                        .jobs
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .find(|job| job.id == *id)
+                        .map(view);
+                    cached.or_else(|| recovery::load(&app, id).ok().map(|job| view(&job)))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     Ok(Json(serde_json::json!({
         "session": session,
+        "cycle_output": cycle_output,
         "source": app.remote.as_ref().map(|r| format!("{}:{}", r.target, r.directory)),
         "publication": "per_milestone_review",
         "milestone": milestone,
@@ -536,9 +601,7 @@ async fn advance(app: &App) -> Result<()> {
         if s.cycle.is_none() && !s.bug_review && s.batch.as_ref().unwrap().status != "draft" {
             let batch = s.batch.as_ref().unwrap();
             if batch.reserved > 0 && s.status != "retained" {
-                app.remote
-                    .as_ref()
-                    .ok_or_else(|| conflict("Source unavailable"))?
+                source(app, &s)?
                     .maintenance_source("release", &s.id, batch.binding.checkout_id())
                     .await
                     .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
@@ -636,9 +699,7 @@ async fn advance(app: &App) -> Result<()> {
                 } else {
                     None
                 };
-            app.remote
-                .as_ref()
-                .ok_or_else(|| conflict("Source configuration unavailable"))?
+            source(app, &s)?
                 .maintenance_source("release", &s.id, c.binding.checkout_id())
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
@@ -658,12 +719,18 @@ async fn advance(app: &App) -> Result<()> {
             current.last_run = ids.last().cloned();
             current.cycle = None;
             current.status = if enabled(&current) { "paused" } else { "off" }.into();
-            current.reason = if enabled(&current) {
-                "Previous cycle stopped; explicitly resume after reviewing retained work"
-            } else {
-                "Owned work stopped; retained checkout preserved"
+            if current
+                .batch
+                .as_ref()
+                .is_none_or(|b| !matches!(b.status.as_str(), "blocked" | "paused_limit"))
+            {
+                current.reason = if enabled(&current) {
+                    "Previous cycle stopped; explicitly resume after reviewing retained work"
+                } else {
+                    "Owned work stopped; retained checkout preserved"
+                }
+                .into();
             }
-            .into();
             if current.batch.is_some() {
                 current.status = "retained".into();
             }
@@ -751,6 +818,17 @@ async fn advance(app: &App) -> Result<()> {
             "Maintenance paused: less than 256 MiB free on backend storage",
         ));
     }
+    let prepared = if binding_current(app, &s)
+        && let Some(b) = &s.batch
+        && b.reserved == 0
+        && let Some(url) = &b.binding.repository_url
+    {
+        let base = &b.binding.task.as_ref().unwrap().base;
+        let remote = app.remote.as_ref().unwrap();
+        Some((b.id.clone(), remote.github_source(url, Some(base)).await))
+    } else {
+        None
+    };
     let cycle = {
         let _files = app.files.lock().unwrap();
         let mut s = load(app)?.unwrap();
@@ -759,9 +837,24 @@ async fn advance(app: &App) -> Result<()> {
         }
         if !binding_current(app, &s) {
             s.status = "paused".into();
-            s.reason = "Saved spec or configured source changed; rebind explicitly".into();
+            s.reason = "Reviewed target or configured source changed; rebind explicitly".into();
             persist(app, &mut s)?;
             return Ok(());
+        }
+        if let Some(b) = &s.batch {
+            if !recursive::admitted(app, b)? {
+                return Ok(());
+            }
+            if let Some((id, result)) = prepared {
+                if b.id != id {
+                    return Ok(());
+                }
+                result.map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+            } else if b.reserved == 0 && b.binding.repository_url.is_some() {
+                // A newer approval arrived since this tick began. Let the
+                // next tick prepare its own exact reviewed source.
+                return Ok(());
+            }
         }
         if app
             .jobs
@@ -774,11 +867,19 @@ async fn advance(app: &App) -> Result<()> {
         }
         let mode = next_mode(&s).to_owned();
         let id = Uuid::new_v4().to_string();
-        let spec = read(&app.root, &s.name)?.content;
-        let snapshot = if s.batch.is_some() {
-            recursive::instructions(&mut s, &id, &spec)?
+        let spec = if s
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.binding.repository_url.is_some())
+        {
+            None
         } else {
-            instructions(&mode, &spec)
+            Some(read(&app.root, &s.name)?.content)
+        };
+        let snapshot = if s.batch.is_some() {
+            recursive::instructions(&mut s, &id, spec.as_deref())?
+        } else {
+            instructions(&mode, spec.as_deref().unwrap())
         };
         let c = Cycle {
             id,
@@ -800,9 +901,7 @@ async fn advance(app: &App) -> Result<()> {
     };
     // Cross-backend canonical-source reservation precedes every remote launch.
     let s = load(app)?.unwrap();
-    app.remote
-        .as_ref()
-        .unwrap()
+    source(app, &s)?
         .maintenance_source("reserve", &s.id, cycle.1.binding.checkout_id())
         .await
         .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
@@ -885,9 +984,7 @@ pub(super) async fn recover_reservation(
         )
     };
     let c = s.cycle.as_ref().unwrap();
-    app.remote
-        .as_ref()
-        .unwrap()
+    source(&app, &s)?
         .maintenance_source(operation, &s.id, c.binding.checkout_id())
         .await
         .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;

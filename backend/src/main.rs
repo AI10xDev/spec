@@ -131,6 +131,21 @@ struct Job {
     persistence_error: Option<String>,
 }
 
+impl Job {
+    fn repository_batch(&self) -> bool {
+        self.isolated
+            .as_ref()
+            .is_some_and(|b| b.repository_url.is_some())
+    }
+
+    fn continuable(&self) -> bool {
+        !self.repository_save
+            && !self.optimization
+            && !self.repository_batch()
+            && !publication::terminal(self)
+    }
+}
+
 fn detached_control() -> watch::Sender<RunControl> {
     watch::channel(RunControl::Detach).0
 }
@@ -609,6 +624,13 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         if publication::terminal(&parent) {
             return Err(Error(StatusCode::CONFLICT, "Publication invocations are terminal; reconcile the exact milestone, never continue or replay it".into()));
         }
+        if parent.repository_batch() && !matches!(&input, RunInput::Adaptive(_)) {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Repository runs can only continue through their authorized Performance batch"
+                    .into(),
+            ));
+        }
         remote = run_binding::remote(&app, &parent).map_err(|e| {
             if e.0 == StatusCode::BAD_GATEWAY {
                 Error(StatusCode::CONFLICT, e.1)
@@ -620,6 +642,10 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     } else if let Some(binding) = &isolated {
         remote = binding.resolve(source_remote)?;
     }
+    let isolated_source = isolated
+        .as_ref()
+        .map(|b| b.source(source_remote))
+        .transpose()?;
     recovery::initialize(&app)?;
     let pending: Vec<_> = app
         .jobs
@@ -1036,8 +1062,9 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
         "build"
     };
     let mut command = if let Some(binding) = &isolated {
+        let source = isolated_source.as_ref().unwrap();
         if let Some(task) = &binding.task {
-            source_remote.recursive_command(
+            source.recursive_command(
                 content.len(),
                 &id,
                 &name,
@@ -1050,7 +1077,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 original_snapshot.len(),
             )
         } else {
-            source_remote.isolated_workflow_command(
+            source.isolated_workflow_command(
                 content.len(),
                 &id,
                 &name,
@@ -1288,7 +1315,7 @@ async fn output(State(app): State<App>, Path(id): Path<String>) -> Result<Json<O
             .into_owned(),
         truncated: job.truncated,
         recoverable: job.recover || (job.stage.is_some() && job.attached),
-        continuable: !job.repository_save && !job.optimization && !publication::terminal(job),
+        continuable: job.continuable(),
         stage: job.stage.clone(),
         report: workflow::report(job),
         approvable: approval_blocker.is_none(),
@@ -1336,9 +1363,7 @@ async fn output_log(
                     .into_owned(),
                 truncated: cached.truncated,
                 recoverable: cached.recover || (cached.stage.is_some() && cached.attached),
-                continuable: !cached.repository_save
-                    && !cached.optimization
-                    && !publication::terminal(cached),
+                continuable: cached.continuable(),
                 stage: cached.stage.clone(),
                 report: workflow::report(cached),
                 approvable: approval_blocker.is_none(),
@@ -1428,7 +1453,7 @@ async fn output_log(
         status,
         output: String::from_utf8_lossy(&bytes).into_owned(),
         truncated,
-        continuable: !job.repository_save && !job.optimization && !publication::terminal(&job),
+        continuable: job.continuable(),
         stage: job.stage.clone(),
         report,
         approvable: approval_blocker.is_none(),

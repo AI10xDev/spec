@@ -61,6 +61,7 @@ test("captures focus once, reviews exact batch, explicit approval and durable fe
   await expect(popup.getByRole("button",{name:"Close Performance"})).toBeFocused()
   await expect(controls(page)).toHaveCount(0)
   expect(popup.url()).toBe("about:blank")
+  await dialog.getByLabel("Batch target").selectOption("spec")
   await expect(dialog).toContainText("a.md"); expect(writes).toHaveLength(0)
   await page.getByRole("tabpanel").getByRole("button",{name:/b.md/}).click()
   await performance(page).click()
@@ -92,6 +93,7 @@ test("native close and reopen preserve a hung draft and one controller; late dra
   await page.clock.pauseAt(new Date(Date.now()+2000))
   const {writes,held,reads}=await fixture(page,true)
   const popup=await openPopup(page); const dialog=controls(popup)
+  await dialog.getByLabel("Batch target").selectOption("spec")
   await dialog.getByLabel("Commit author name",{exact:true}).fill("Fixture")
   await dialog.getByLabel("Commit author email",{exact:true}).fill("fixture@example.invalid")
   await dialog.getByRole("button",{name:"Review recursive batch"}).click()
@@ -125,6 +127,7 @@ test("native close and reopen preserve a hung draft and one controller; late dra
 test("dirty captured text blocks drafting and is never uploaded",async({page})=>{
   const {writes}=await fixture(page)
   const dialog=controls(await openPopup(page))
+  await dialog.getByLabel("Batch target").selectOption("spec")
   await page.getByRole("textbox",{name:"Edit a.md",exact:true}).fill("Unsaved private draft")
   await dialog.getByLabel("Commit author name",{exact:true}).fill("Fixture")
   await dialog.getByLabel("Commit author email",{exact:true}).fill("fixture@example.invalid")

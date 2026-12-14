@@ -9,6 +9,8 @@ pub(super) struct Isolated {
     checkout_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +27,7 @@ impl Isolated {
             source_identity: source.identity(),
             checkout_id: Uuid::new_v4().to_string(),
             task: None,
+            repository_url: None,
         }
     }
 
@@ -36,6 +39,11 @@ impl Isolated {
             {
                 return Err(invalid("Invalid task base"));
             }
+        }
+        if let Some(url) = &self.repository_url
+            && (self.task.is_none() || recursive::repository_url(url)? != *url)
+        {
+            return Err(invalid("Invalid GitHub repository binding"));
         }
         recovery::valid_id(&self.checkout_id)?;
         if self.version != 1
@@ -51,18 +59,30 @@ impl Isolated {
         &self.checkout_id
     }
 
-    pub fn resolve(&self, source: &Remote) -> Result<Remote> {
+    pub fn source(&self, configured: &Remote) -> Result<Remote> {
         self.validate()?;
-        if source.identity() != self.source_identity {
+        if configured.identity() != self.source_identity {
             return Err(Error(
                 StatusCode::BAD_GATEWAY,
                 "Remote configuration does not match the saved isolated source".into(),
             ));
         }
-        let mut remote = source.clone();
+        let mut source = configured.clone();
+        if let Some(url) = &self.repository_url {
+            let key = recursive::repository_revision(url, &self.task.as_ref().unwrap().base);
+            source.directory = format!(
+                "{}/.spec-isolated/github/{key}",
+                configured.directory.trim_end_matches('/')
+            );
+        }
+        Ok(source)
+    }
+
+    pub fn resolve(&self, configured: &Remote) -> Result<Remote> {
+        let mut remote = self.source(configured)?;
         remote.directory = format!(
             "{}/.spec-isolated/{}",
-            source.directory.trim_end_matches('/'),
+            remote.directory.trim_end_matches('/'),
             self.checkout_id
         );
         Ok(remote)

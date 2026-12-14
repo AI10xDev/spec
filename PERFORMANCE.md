@@ -1,9 +1,11 @@
 # Performance maintenance and legacy retirement
 
-The header **Performance** button opens the maintenance panel and captures the
-focused saved spec for the [recursive workflow](docs/RECURSIVE_MAINTENANCE.md).
+The header **Performance** button opens the maintenance popup. Paste a trusted
+public GitHub repository link to run the [recursive workflow](docs/RECURSIVE_MAINTENANCE.md)
+without a saved spec. **Captured saved spec** is still an explicit alternative.
 Review an exact ten-cycle/sixty-minute batch, then explicitly **Approve & run**;
-validated local task-branch commits are separate from external publication.
+progress, recent stage output and the last report update in the popup. Validated
+local task-branch commits are separate from external publication.
 Click, Enter or Space opens it; **Close Performance** or Escape inside the panel
 closes it and returns focus without approving or cancelling. Settings disables the
 button. Legacy review switches retain their separate **Spec to maintain** selector

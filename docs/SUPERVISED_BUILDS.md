@@ -296,6 +296,10 @@ The private `session-lineage.jsonl` in the run directory records each parent and
 successor; `session-id` points to the last executing session for later feedback.
 These are Spec links, not OpenCode subagent attachments that would wake retired
 sessions. Reaching the depth, cumulative-token or time limit stops the sweep.
+A `Session rollover depth limit reached` summary refers to the executing stage,
+not the advisory supervisor or the Performance batch's iteration count. Narrow
+the sweep before a new attempt; a hard stop is not a completed report or an
+automatic retry.
 A fresh session hitting the context limit again without a settled step also
 stops; reduce the required input in that case. Neither manual compaction nor
 unrelated provider errors trigger rollover.
