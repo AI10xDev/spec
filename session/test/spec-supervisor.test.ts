@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, symlink } from "node:fs/promises"
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, symlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
@@ -15,6 +15,7 @@ import {
   POLICY_EXAMPLE,
   saveBuilderSession,
   saveBuildResult,
+  saveSessionRollover,
   type Transport,
 } from "../script/spec-supervisor"
 
@@ -35,6 +36,7 @@ const checklist =
 const supervisorChecklist =
   "# Todos (Supervisor)\n[\u2713] Inspect requirements\n[\u2022] Implement changes\n[ ] Verify results\n\n"
 const source = { type: "tool", messageID: "msg_permission", callID: "call_permission" }
+const rolloverPolicy = { ...policy, maxTokens: 20, sessionRollover: { maxDepth: 2, maxTotalTokens: 80 } }
 
 // Production-shaped V2 peer: no session.status events. Execution ownership is
 // reported only through /active, separately from promoted/settled SSE events.
@@ -89,6 +91,11 @@ function peer(
     probeEffect?: "allow" | "deny"
     probeWrongID?: boolean
     probeRejectFailure?: boolean
+    hierarchy?: readonly ("budget" | "context" | "compaction" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
+    leaveParentActive?: boolean
+    resumeRetiredParent?: boolean
+    rejectChildPreflight?: boolean
+    settleLate?: boolean
   } = {},
 ) {
   const calls: { route: string; body: unknown }[] = []
@@ -114,6 +121,8 @@ function peer(
   let supervisorCount = 0
   let catalogs = 0
   let stage = "builder"
+  const executionIDs: string[] = []
+  let delayedStep: { sessionID: string; message: string } | undefined
   function event(sessionID: string, type: string, data: Record<string, unknown> = {}) {
     const value = { id: `evt_${++sequence}`, type, data: { sessionID, ...data } }
     receive(value)
@@ -135,7 +144,7 @@ function peer(
     })
     return message
   }
-  function complete(role: "builder" | "supervisor", value: string, message = start(role)) {
+  function complete(role: "builder" | "supervisor", value: string, message = start(role), finish = "stop") {
     const sessionID = ids[role]
     if ((role === "builder" && options.todoInputOnly) || (role === "supervisor" && "supervisorTodos" in options)) {
       event(sessionID, "session.next.tool.called", {
@@ -169,7 +178,7 @@ function peer(
               reasoning: 2,
               cache: { read: 3, write: role === "builder" && options.usage === "bad" ? -1 : 1 },
             }
-    const ended = event(sessionID, "session.next.step.ended", { assistantMessageID: message, finish: "stop", tokens })
+    const ended = event(sessionID, "session.next.step.ended", { assistantMessageID: message, finish, tokens })
     if (options.usage === "duplicate") {
       receive(ended)
       receive({ ...ended, id: `evt_${++sequence}` })
@@ -177,6 +186,7 @@ function peer(
     if (!holdActive) running.delete(sessionID)
   }
   function finishBuilder() {
+    if (options.hierarchy) return
     if (waiting || builderFinished) return
     if (!supervisorStarted && options.onlyModel !== sol && !options.supervisorSetupHang && !options.supervisorFailure && !options.hang) return
     builderFinished = true
@@ -256,7 +266,10 @@ function peer(
         })
         if (!options.probeEffect)
           event(ids.builder, "permission.v2.asked", { id: data.id, action: data.action, resources: data.resources })
-        return { data: { id: options.probeWrongID ? "per_wrong" : data.id, effect: options.probeEffect ?? "ask" } }
+        return { data: {
+          id: options.probeWrongID ? "per_wrong" : data.id,
+          effect: options.rejectChildPreflight && executionIDs.length ? "allow" : options.probeEffect ?? "ask",
+        } }
       }
       if (route.includes("/permission/per_probe_") && route.endsWith("/reply")) {
         expect(data).toEqual({ reply: "reject" })
@@ -265,7 +278,12 @@ function peer(
         return undefined
       }
       if (route.endsWith("/permission") || route.endsWith("/question")) return { data: [] }
-      if (route.endsWith("/interrupt") || route.endsWith("/agent") || route.endsWith("/model")) return undefined
+      if (route.endsWith("/interrupt")) {
+        const sessionID = route.split("/")[3]
+        if (!options.leaveParentActive) running.delete(sessionID)
+        return undefined
+      }
+      if (route.endsWith("/agent") || route.endsWith("/model")) return undefined
       if (route.endsWith("/reply") || route.endsWith("/reject")) {
         if (route.includes(ids.builder)) {
           waiting--
@@ -274,10 +292,11 @@ function peer(
         return undefined
       }
       if (!route.endsWith("/prompt")) throw new Error(`Unexpected request ${route}`)
-      expect(output.filter((item) => item.role === "tasks").slice(0, 2)).toEqual([
-        { role: "tasks", sessionID: ids.builder, value: `# Todos (${stage === "builder" ? "Builder" : "Integrator"})\n\n` },
-        { role: "tasks", sessionID: expect.stringMatching(/^ses_/), value: "# Todos (Supervisor)\n\n" },
-      ])
+      if (!options.hierarchy)
+        expect(output.filter((item) => item.role === "tasks").slice(0, 2)).toEqual([
+          { role: "tasks", sessionID: ids.builder, value: `# Todos (${stage === "builder" ? "Builder" : "Integrator"})\n\n` },
+          { role: "tasks", sessionID: expect.stringMatching(/^ses_/), value: "# Todos (Supervisor)\n\n" },
+        ])
       const sessionID = route.split("/")[3]
       const role = sessions.get(sessionID)
       const messageID = data!.id as string
@@ -316,6 +335,47 @@ function peer(
           finishBuilder()
         }
         settle()
+      } else if (options.hierarchy) {
+        const pass = options.hierarchy[executionIDs.length] ?? "complete"
+        for (const parent of executionIDs) expect(running.has(parent)).toBe(false)
+        if (options.resumeRetiredParent && executionIDs.length)
+          event(executionIDs[0], "session.next.step.started")
+        if (delayedStep) {
+          const { sessionID: parent, message } = delayedStep
+          event(parent, "session.next.text.ended", { assistantMessageID: message, text: "obsolete parent reply" })
+          event(parent, "session.next.step.ended", {
+            assistantMessageID: message,
+            finish: "stop",
+            tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 1 } },
+          })
+          delayedStep = undefined
+        }
+        executionIDs.push(sessionID)
+        promoted(sessionID, messageID)
+        if (pass === "budget") {
+          complete("builder", "Large tool history not carried: " + "A".repeat(9000) + "\nInspected src/index.ts.", undefined, "tool-calls")
+          running.add(sessionID) // The next model step could start until interrupted.
+        } else if (pass === "context" || pass === "unrelated-error") {
+          const message = start("builder")
+          const err = pass === "context"
+            ? { type: "APIError", response: { body: '{"error":{"code":"context_length_exceeded"}}' } }
+            : { type: "provider_error", message: "tool output mentioned context_length_exceeded" }
+          const failed = event(sessionID, "session.next.step.failed", {
+            assistantMessageID: message,
+            error: err,
+            tokens: { input: 7, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+          receive({ ...failed, id: `evt_${++sequence}` })
+        } else if (pass === "unsettled-tool") {
+          const message = start("builder")
+          event(sessionID, "session.next.tool.called", { assistantMessageID: message, callID: "still_running", tool: "bash", input: {} })
+          event(sessionID, "session.next.compaction.started", { reason: "auto" })
+        } else if (pass === "compaction" || pass === "manual-compaction") {
+          if (options.settleLate) delayedStep = { sessionID, message: start("builder") }
+          event(sessionID, "session.next.compaction.started", { reason: pass === "compaction" ? "auto" : "manual" })
+        } else {
+          complete("builder", report)
+        }
       } else {
         builderPrompts.push(messageID)
         if (builderStarted) finishBuilder()
@@ -410,6 +470,7 @@ function peer(
     calls,
     ids,
     output,
+    executionIDs,
     event,
     receive: (value: unknown) => receive(value),
     started: started.promise,
@@ -836,6 +897,153 @@ describe("spec supervisor orchestration", () => {
   })
 })
 
+describe("hierarchical session rollover", () => {
+  test.each(["builder", "integrator"] as const)("links successive %s sessions without replaying the transcript", async (stage) => {
+    const directory = await mkdtemp(path.join(workspace, "spec-lineage-test-"))
+    const sessionFile = path.join(directory, "session-id")
+    const server = peer({ hierarchy: ["budget", "budget", "complete"], usage: "duplicate", todos, supervisorTokens: 200000 })
+    const handoff = stage === "integrator" ? { version: 1, stage: "builder", report: "Verified approved handoff" } as const : undefined
+    try {
+      const result = await server.run({
+        stage, handoff, policy: rolloverPolicy,
+        builderSessionID: "ses_ExistingSweep",
+        snapshot: "Immutable feature requirements",
+        feedback: "Clarify one acceptance check.",
+        saveSession: (initial) => saveBuilderSession(sessionFile, initial),
+        saveRollover: (edge) => saveSessionRollover(sessionFile, edge),
+      })
+      const [root, child, grandchild] = server.executionIDs
+      expect(root).toBe("ses_ExistingSweep")
+      expect(result).toMatchObject({
+        stage, report, builderSessionID: grandchild, builderTokens: 63, supervisorTokens: 200011,
+        usage: "reported-step-settlements",
+      })
+      expect(result.rollovers).toEqual([
+        { parentSessionID: root!, sessionID: child!, depth: 1, reason: "token-budget", parentReportedTokens: 21 },
+        { parentSessionID: child!, sessionID: grandchild!, depth: 2, reason: "token-budget", parentReportedTokens: 21 },
+      ])
+      expect(await readFile(sessionFile, "utf8")).toBe(`${grandchild}\n`)
+      const journal = path.join(directory, "session-lineage.jsonl")
+      expect((await readFile(journal, "utf8")).trim().split("\n").map((line) => JSON.parse(line))).toEqual(
+        result.rollovers.map((edge) => ({ version: 1, ...edge })),
+      )
+      expect((await lstat(journal)).mode & 0o777).toBe(0o600)
+      for (const { parentSessionID, sessionID } of result.rollovers) {
+        const index = server.calls.findIndex((item) => item.route === `/api/session/${sessionID}/prompt`)
+        const interrupt = server.calls.findIndex((item) => item.route === `/api/session/${parentSessionID}/interrupt`)
+        expect(interrupt).toBeGreaterThan(-1)
+        expect(server.calls.slice(interrupt + 1, index).some((item) => item.route === "/api/session/active")).toBe(true)
+        const prompt = (server.calls[index].body as { prompt: { text: string } }).prompt.text
+        expect(prompt).toContain("Immutable feature requirements")
+        expect(prompt).toContain("Clarify one acceptance check.")
+        expect(prompt).toContain("Inspected src/index.ts.")
+        expect(prompt).toContain("[✓] Inspect requirements")
+        expect(prompt).not.toContain("Large tool history not carried")
+        expect(prompt).not.toContain("A".repeat(4097))
+        if (handoff) expect(prompt).toContain(JSON.stringify(handoff))
+        expect(server.calls.filter((call) => call.route === "/api/session").map((call) => call.body)).toContainEqual({
+          id: sessionID, agent: agents.builder, model: { providerID: "azure", id: stage === "builder" ? astra : sol },
+          location: { directory: workspace },
+        })
+      }
+      const advice = server.calls.find((call) => call.route === `/api/session/${server.ids.supervisor}/prompt`)
+      expect(JSON.stringify(advice?.body)).toContain("Immutable feature requirements")
+      expect(server.calls.filter((item) => item.route.endsWith("/prompt"))).toHaveLength(4)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.each(["context", "compaction"] as const)("rotates on %s without claiming complete accounting", async (trigger) => {
+    const server = peer({ hierarchy: [trigger, "complete"] })
+    const result = await server.run({ policy: { ...rolloverPolicy, maxTokens: null } })
+    expect(result.report).toBe(report)
+    expect(result.usage).toBe("unresolved")
+    const reported = trigger === "context" ? 7 : 0
+    expect(result.builderTokens).toBe(21 + reported)
+    expect(result.rollovers).toEqual([expect.objectContaining({ reason: "context-limit", parentReportedTokens: reported })])
+    expect(server.output.some(({ value }) => value.includes("Usage unresolved after rollover"))).toBe(true)
+  })
+
+  test("stops at the cumulative limit and at the maximum depth", async () => {
+    const budget = peer({ hierarchy: ["budget", "budget", "complete"] })
+    await expect(budget.run({
+      policy: { ...rolloverPolicy, sessionRollover: { maxDepth: 2, maxTotalTokens: 41 } },
+    })).rejects.toThrow("Run-wide reported token budget reached: 42/41")
+    expect(budget.executionIDs).toHaveLength(2)
+    const depth = peer({ hierarchy: ["budget", "budget", "budget", "complete"] })
+    await expect(depth.run({ policy: rolloverPolicy })).rejects.toThrow("Session rollover depth limit reached (2; token-budget)")
+    expect(depth.executionIDs).toHaveLength(3)
+  })
+
+  test("counts late reported usage without publishing a retired session's text", async () => {
+    const server = peer({ hierarchy: ["compaction", "complete"], settleLate: true })
+    const result = await server.run({ policy: rolloverPolicy })
+    expect(result).toMatchObject({ report, usage: "unresolved", builderTokens: 42 })
+    expect(server.output.some(({ value }) => value.includes("obsolete parent reply"))).toBe(false)
+  })
+
+  test("retained one-shot work keeps the cap without opening a successor", async () => {
+    const server = peer({ hierarchy: ["budget", "complete"] })
+    await expect(server.run({ policy: rolloverPolicy, disableRollover: true })).rejects.toThrow("21/20")
+    expect(server.executionIDs).toHaveLength(1)
+    const uncapped = peer({ hierarchy: ["budget", "complete"] })
+    await expect(uncapped.run({
+      disableRollover: true,
+      policy: { ...rolloverPolicy, maxTokens: null, sessionRollover: { maxDepth: 2, maxTotalTokens: 20 } },
+    })).rejects.toThrow("Run-wide reported token budget reached: 21/20")
+    expect(uncapped.executionIDs).toHaveLength(1)
+  })
+
+  test("does not roll an already completed reply or retry an oversized base prompt repeatedly", async () => {
+    const done = peer({ hierarchy: ["complete"] })
+    expect((await done.run({ policy: rolloverPolicy })).rollovers).toEqual([])
+    expect(done.executionIDs).toHaveLength(1)
+    const large = peer({ hierarchy: ["context", "context", "complete"] })
+    await expect(large.run({ policy: rolloverPolicy })).rejects.toThrow("without settling a step; reduce the input")
+    expect(large.executionIDs).toHaveLength(2)
+  })
+
+  test.each([
+    ["manual-compaction", "Compaction usage cannot be accounted"],
+    ["unrelated-error", "provider_error"],
+    ["unsettled-tool", "Cannot roll over with unsettled tool work"],
+  ] as const)("does not open a successor on %s", async (trigger, message) => {
+    const server = peer({ hierarchy: [trigger, "complete"] })
+    await expect(server.run({ policy: rolloverPolicy })).rejects.toThrow(message)
+    expect(server.executionIDs).toHaveLength(1)
+  })
+
+  test("fails closed when a parent stays active after interrupt", async () => {
+    const server = peer({ hierarchy: ["budget", "complete"], leaveParentActive: true })
+    await expect(server.run({ policy: rolloverPolicy })).rejects.toThrow("rollover quiescence deadline exceeded")
+    expect(server.executionIDs).toHaveLength(1)
+  })
+
+  test("fails if a retired session tries to start work again", async () => {
+    const server = peer({ hierarchy: ["budget", "complete"], resumeRetiredParent: true })
+    await expect(server.run({ policy: rolloverPolicy })).rejects.toThrow("Retired execution session resumed work")
+  })
+
+  test("checks a successor's permissions and does not launch after cancellation or publication failure", async () => {
+    const unsafe = peer({ hierarchy: ["budget", "complete"], rejectChildPreflight: true })
+    await expect(unsafe.run({ policy: rolloverPolicy })).rejects.toThrow("Permission preflight failed")
+    expect(unsafe.executionIDs).toHaveLength(1)
+    for (const cancel of [true, false]) {
+      const controller = new AbortController()
+      const server = peer({ hierarchy: ["budget", "complete"] })
+      await expect(server.run({
+        policy: rolloverPolicy, signal: controller.signal,
+        async saveRollover() {
+          if (cancel) controller.abort()
+          else throw new Error("Journal unavailable")
+        },
+      })).rejects.toThrow(cancel ? "cancelled" : "Journal unavailable")
+      expect(server.executionIDs).toHaveLength(1)
+    }
+  })
+})
+
 describe("source-correlated automatic once", () => {
   test("allows metadata-free wildcard todos once per correlated request, never a saved grant", async () => {
     const input = {
@@ -1208,6 +1416,42 @@ describe("policy and private session handoff", () => {
     expect(parsePolicy(POLICY_EXAMPLE.replace('"maxTokens": 200000', '"maxTokens": null')).maxTokens).toBeNull()
   })
 
+  test("requires a finite depth and cumulative token limit for rollover", () => {
+    const withRollover = (value: string) => POLICY_EXAMPLE.replace('"version": 1', `"version": 1, "sessionRollover": ${value}`)
+    expect(parsePolicy(withRollover('{"maxDepth":2,"maxTotalTokens":600000}')).sessionRollover).toEqual({
+      maxDepth: 2, maxTotalTokens: 600000,
+    })
+    for (const value of [
+      "null",
+      '{"maxDepth":0,"maxTotalTokens":100}',
+      '{"maxDepth":11,"maxTotalTokens":100}',
+      '{"maxDepth":1.5,"maxTotalTokens":100}',
+      '{"maxDepth":1,"maxTotalTokens":null}',
+      '{"maxDepth":1,"maxTotalTokens":9007199254740992}',
+      '{"maxDepth":1}',
+      '{"maxDepth":1,"maxTotalTokens":100,"unknown":true}',
+      '{"maxDepth":1,"maxDepth":2,"maxTotalTokens":100}',
+    ]) expect(() => parsePolicy(withRollover(value))).toThrow()
+  })
+
+  test("refuses rollover with a different current leaf or a symlink journal", async () => {
+    const directory = await mkdtemp(path.join(workspace, "spec-lineage-test-"))
+    try {
+      const file = path.join(directory, "session-id")
+      await saveBuilderSession(file, "ses_current")
+      const edge = {
+        parentSessionID: "ses_previous", sessionID: "ses_next", depth: 1,
+        reason: "token-budget", parentReportedTokens: 10,
+      } as const
+      await expect(saveSessionRollover(file, edge)).rejects.toThrow("different executing session ID")
+      await symlink(file, path.join(directory, "session-lineage.jsonl"))
+      await expect(saveSessionRollover(file, { ...edge, parentSessionID: "ses_current" })).rejects.toThrow()
+      expect(await readFile(file, "utf8")).toBe("ses_current\n")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test("owned policy is mandatory and session handoff never overwrites another ID or follows links", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "spec-supervisor-test-"))
     const file = path.join(directory, "Agent.md")
@@ -1240,6 +1484,8 @@ describe("policy and private session handoff", () => {
     expect(env.OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS).toBeUndefined()
     expect(env.OPENCODE_QUESTION_AUTO_RECOMMEND).toBeUndefined()
     expect(env.SPEC_BUILD_SESSION_FILE).toBeUndefined()
+    expect(env.SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE).toBeUndefined()
+    expect(env.SPEC_BUILD_NO_ROLLOVER).toBeUndefined()
     expect(env.SPEC_BUILD_SUPERVISED).toBe("1")
     expect(env.OPENCODE_CONFIG_DIR).toBe("/private/config")
   })

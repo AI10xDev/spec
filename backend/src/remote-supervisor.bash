@@ -33,7 +33,7 @@ cleanup() {
         kill -KILL "$logger" 2>/dev/null || true
         wait "$logger" 2>/dev/null || true
     fi
-    rm -f -- "$directory/snapshot.md" "$directory/pipe" "$directory/ready" "$directory/cancel"
+    rm -f -- "$directory/snapshot.md" "$directory/original-snapshot.md" "$directory/pipe" "$directory/ready" "$directory/cancel"
     rm -f -- "$directory/execution-profile.json" "$directory/provider-setup.bash"
     printf '%s\n' "$result" > "$directory/status.tmp" &&
         mv -T -- "$directory/status.tmp" "$directory/status" || return

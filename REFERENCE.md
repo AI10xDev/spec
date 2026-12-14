@@ -279,8 +279,10 @@ and allowlist descriptions do not change current semantics: policy rules and
 CLI/account/region/infrastructure lists are advisory, not a shell allowlist, IAM
 or sandbox. `reviewTimeoutMs` bounds optional advice; `maxFixes` is parsed without
 a forced repair loop. Numeric `maxTokens` limits the executing actor's reported
-tokens per sweep, excluding the supervisor; `null` disables that cap. `runTimeoutMs` remains
-an execution deadline. Use provider quotas and OS/IAM isolation for hard limits.
+tokens, excluding the supervisor; `null` disables that cap. The host can enable
+[bounded session rollover](docs/SUPERVISED_BUILDS.md#bounded-session-rollover)
+with a separate cumulative limit. `runTimeoutMs` remains a sweep-wide deadline.
+Use provider quotas and OS/IAM isolation for hard limits.
 See [runtime policy](docs/SUPERVISED_BUILDS.md#runtime-policy).
 
 Repository-save still uses the trusted `spec build` alias/function and its existing

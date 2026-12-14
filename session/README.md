@@ -39,6 +39,11 @@ This checks the launcher without contacting a provider; it does not validate the
 engine or model deployments. Spec does not upload or install this code during a
 build. No engine binary, policy, provider configuration or credentials are included.
 
+The [runtime policy can enable bounded session rollover](../docs/SUPERVISED_BUILDS.md#bounded-session-rollover).
+Each successor continues the same stage with a fresh context and budget. Keep the
+Spec backend and runner up to date so continuation feedback carries the original
+saved spec separately and later feedback can use the latest session.
+
 ## Sol request pacing
 
 Pacing must run in the engine, not in the launcher: one prompt can make several provider calls and the native HTTP executor owns retries. To install on another host, run these commands from the compatible OpenCode **source checkout**, before building the engine. Set `SPEC_SESSION` to the absolute path of this `session` directory:

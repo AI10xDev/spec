@@ -1,6 +1,7 @@
 # SSH attachment: workspace, bytes, alias, supervisor, UUID, name, mode, repository probe,
 # session ID, config bytes, profile bytes, provider setup script, stage, handoff bytes,
-# optional server-generated isolated checkout UUID (never an arbitrary path).
+# optional server-generated isolated checkout UUID, retained task and helper,
+# original snapshot bytes (only for continuations).
 # Only an explicit C byte after all uploads cancels; EOF/signals detach after launch.
 set -eu
 umask 077
@@ -19,8 +20,11 @@ config_bytes=${10:-0}
 profile_bytes=${11:-0}
 stage=${13:-}
 handoff_bytes=${14:-0}
-unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE
+original_snapshot_bytes=${18:-0}
+unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE
 [[ $handoff_bytes =~ ^(0|[1-9][0-9]{0,5})$ ]] && (( handoff_bytes <= 738304 )) || exit 125
+[[ $original_snapshot_bytes =~ ^(0|[1-9][0-9]{0,5})$ ]] && (( original_snapshot_bytes <= 122880 )) || exit 125
+[[ $original_snapshot_bytes == 0 || $mode == continue ]] || exit 125
 if [[ $mode == build || $mode == continue ]]; then
     [[ $stage == builder || $stage == integrator ]] || exit 125
     [[ $stage == integrator && $handoff_bytes != 0 || $stage == builder && $handoff_bytes == 0 ]] || exit 125
@@ -101,7 +105,7 @@ cleanup() {
         # Only this pre-launch owner can prove rejection. SSH failure or a missing
         # session alone never proves that a supervisor did not start.
         printf '%s\n' '[remote] Launch rejected before supervisor start.' >> "$directory/$log"
-        rm -f -- "$directory/snapshot.md"
+        rm -f -- "$directory/snapshot.md" "$directory/original-snapshot.md"
         rm -f -- "$directory/execution-profile.json" "$directory/provider-setup.bash"
         rm -f -- "$directory/handoff.json"
         rm -f -- "$directory/legacy.tmp"
@@ -325,6 +329,9 @@ if [[ $admission_mode == isolated ]]; then
     if [[ -n $task_binding ]]; then
         [[ -n $task_helper && -n $maintenance_record ]] || reject 'Recursive task requires retained protocol and source owner.'
         python3 -I -B -c 'import json,sys; ns={"__name__":"task_protocol"}; exec(sys.argv[1],ns); ns["setup"](sys.argv[2],json.loads(sys.argv[3]),sys.argv[4])' "$task_helper" "$PWD" "$task_binding" "$5" || reject 'Retained task setup/reconciliation failed.'
+        # These workflows include one-shot commits and publication. Never
+        # automatically transfer an interrupted action to a new session.
+        export SPEC_BUILD_NO_ROLLOVER=1
     else
         [[ ! -e $registry/retained-$checkout_id && ! -L $registry/retained-$checkout_id && ! -e .spec-runs/task-v1.json && ! -L .spec-runs/task-v1.json ]] || reject 'Retained checkout requires recursive launch protocol.'
     fi
@@ -384,6 +391,10 @@ try:
 except (OSError, ValueError, TypeError, RecursionError):
     sys.exit(125)
 ' "$directory/handoff.json" || reject 'Invalid original builder handoff.'
+fi
+if (( original_snapshot_bytes > 0 )); then
+    head -c "$original_snapshot_bytes" > "$directory/original-snapshot.md"
+    [[ $(wc -c < "$directory/original-snapshot.md") -eq "$original_snapshot_bytes" ]] || reject 'Incomplete original snapshot.'
 fi
 publish || reject 'Cannot publish admitted run directory.'
 # Ignore HUP before fork, and redirect every SSH descriptor before detaching.

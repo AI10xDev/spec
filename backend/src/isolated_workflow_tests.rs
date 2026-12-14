@@ -258,9 +258,9 @@ async fn transport(
     let id = Uuid::new_v4().to_string();
     let mut command = match checkout {
         Some(checkout) => {
-            source.isolated_workflow_command(7, &id, "a.md", "", 0, "builder", 0, checkout)
+            source.isolated_workflow_command(7, &id, "a.md", "", 0, "builder", 0, checkout, 0)
         }
-        None => source.workflow_command(7, &id, "a.md", "", 0, "builder", 0),
+        None => source.workflow_command(7, &id, "a.md", "", 0, "builder", 0, 0),
     };
     let mut child = command
         .stdin(Stdio::piped())

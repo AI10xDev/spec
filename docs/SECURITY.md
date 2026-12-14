@@ -121,9 +121,10 @@ Validation checks structure/origin, not correctness or truth of the model's clai
 
 At most 16 unresolved builds are admitted at once, one per filename, including detached and recovered sessions. Optimization and repository saving additionally exclude conflicting execution across the repository. **Stop run** sends an explicit cancellation request and waits briefly for remote process-group cleanup confirmation. EOF, SSH disconnect, and normal server shutdown detach instead of cancelling. A separate-session supervisor ignores HUP; builds (including continuations), repository saves, and optimization have no overall supervisor runtime limit or UI attachment deadline. Normal process exit and explicit cancellation still end runs. Disconnects never fall back to local execution, but remote work may continue incurring costs indefinitely. Immediate termination cannot be guaranteed through a network outage. Children that create another group, a killed supervisor, disk failure, or host failure can escape ordinary build cleanup or leave stale snapshots. Closing the browser does not cancel execution.
 
-The inner staged runner still enforces host `runTimeoutMs` and numeric `maxTokens`
-for the executing actor's reported per-sweep usage, excluding the supervisor; `null` disables
-the token cap. `reviewTimeoutMs` bounds optional advice, never an execution veto.
+The inner staged runner enforces host `runTimeoutMs` and the executing actor's
+reported-token limits, excluding the supervisor. [Opt-in rollover](SUPERVISED_BUILDS.md#bounded-session-rollover)
+adds a cumulative token cap and depth limit; it does not grant permissions or
+change stages. `reviewTimeoutMs` bounds optional advice, never an execution veto.
 Reported usage limits are not hard billing caps: in-flight work, hidden retries
 or unreported usage can exceed them. Use provider quotas for hard spending limits.
 

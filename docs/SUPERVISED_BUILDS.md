@@ -90,7 +90,7 @@ Storage errors fail closed. Tool grants and runtime question handling are unchan
    must not implement the feature end-to-end.
 2. Review the **Builder report**, actual edits, checks, plan and blockers. Use
    **Send & revise builder** or **Use recommended & revise builder** for another
-   sweep in the same Builder session. Neither is approval to implement.
+   sweep in the latest session of that Builder. Neither is approval to implement.
 3. **Approve & implement** explicitly submits authenticated
    `POST /api/runs/{id}/approve` with `{}`. Only the latest successful Builder
    with a durable validated report and matching remote configuration is eligible.
@@ -100,8 +100,9 @@ Storage errors fail closed. Tool grants and runtime question handling are unchan
    snapshot and that approved Builder handoff, not current editor text or drafts.
 4. The Integrator further explores and implements the approved work end-to-end,
    including integration and verification. **Send & continue** resumes that same
-   Integrator session; every follow-up retains the original approved handoff as
-   context, not new permissions or approval for unrelated scope.
+   Integrator session (or its latest rollover session). Every follow-up retains
+   the original saved spec and approved handoff; feedback is separate from that
+   snapshot and cannot authorize unrelated scope.
 
 Saving, editing, feedback and recommended-choice continuations **never create
 integration authorization**. An explicitly adaptive saved-editor queue entry
@@ -250,12 +251,57 @@ Host-policy changes are a separate, explicit host-owner action.
 
 `reviewTimeoutMs` bounds optional advisory work, not an execution approval gate.
 `maxFixes` remains parsed for existing host policies but does not trigger a forced
-repair loop. `runTimeoutMs` limits execution even though the outer Bash supervisor
-has no overall runtime limit. Numeric `maxTokens` is the **executing actor's
-per-sweep reported-token budget**, excluding supervisor usage; `null` disables that cap. Both
-actors' usage is reported, and continuation gets a fresh budget. In-flight work,
-hidden retries and unreported usage can exceed reported thresholds; enforce hard
-billing caps at the provider.
+repair loop. `runTimeoutMs` limits the entire sweep even though the outer Bash
+supervisor has no overall runtime limit. Numeric `maxTokens` limits the executing
+actor's reported tokens, excluding advisory usage. With rollover off, it is a
+per-sweep stop; `null` disables that cap. A user-submitted continuation gets a
+fresh sweep budget. These thresholds are not Azure TPM or hard billing caps.
+
+### Bounded session rollover
+
+To enable rollover, add `sessionRollover` to the existing JSON block in the
+**trusted execution-host policy**. For example, this permits an initial session
+and up to two successors, with a 200,000-token threshold per session and a
+600,000-token stop across the executing chain:
+
+```json
+{
+  "maxTokens": 200000,
+  "sessionRollover": { "maxDepth": 2, "maxTotalTokens": 600000 }
+}
+```
+
+This is a policy fragment, not a replacement policy. `maxDepth` is the number of
+successors allowed per sweep (1–10); `maxTotalTokens` is a positive, finite
+cumulative reported-token limit across the executing sessions, not the advisory
+supervisor. Use `maxTokens: null` for context-only rollover under the cumulative
+limit. Omitting `sessionRollover` preserves the existing behavior. Install the
+updated runner and rebuild/restart the Spec backend before enabling it; the
+backend supplies the original saved spec separately from continuation feedback.
+
+On the per-session token threshold (if there is still work) or a recognized
+context overflow/automatic compaction, the runner interrupts the executing
+session and confirms it is inactive before starting its successor. The successor
+uses the same workspace, stage, model and permissions. It gets the immutable
+spec, current feedback, any approved handoff, and a bounded checkpoint (recent
+text, checklist and rejected questions), not the full transcript. The checkpoint
+does not grant approval or prove completed work. The advisory supervisor does
+not spawn successors, and rollover cannot approve or start an Integrator.
+Retained task workflows, including one-shot commit/publication runs, do not
+automatically roll over.
+
+The private `session-lineage.jsonl` in the run directory records each parent and
+successor; `session-id` points to the last executing session for later feedback.
+These are Spec links, not OpenCode subagent attachments that would wake retired
+sessions. Reaching the depth, cumulative-token or time limit stops the sweep.
+A fresh session hitting the context limit again without a settled step also
+stops; reduce the required input in that case. Neither manual compaction nor
+unrelated provider errors trigger rollover.
+
+Usage is counted after model steps, so in-flight work and hidden retries may
+exceed the threshold. If compaction, an overflow or interruption leaves usage
+unaccounted for, the reported total is only a lower bound. Use provider-side
+limits for rate or cost controls.
 
 ### Checking an Azure token rate limit
 

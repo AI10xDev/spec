@@ -162,9 +162,10 @@ API: `GET /api/queued-builds` lists queue metadata; `POST /api/runs/{id}/queued-
 
 Builds (including continuations), repository saves, and [optimization](../REFERENCE.md#output-and-safety) have no overall supervisor runtime limit or UI attachment deadline. Ordinary builds and repository saves cap agent output; optimization output remains uncapped and has separate retention rules.
 
-The inner staged runner still enforces host-policy `runTimeoutMs` and any numeric
-`maxTokens` budget for the executing actor's reported usage per sweep, excluding
-the supervisor. `reviewTimeoutMs` only bounds optional advice. Outer keep-alives do not disable
+The inner staged runner enforces `runTimeoutMs` and the host's reported-token
+budget for the executing actor. [Optional bounded rollover](SUPERVISED_BUILDS.md#bounded-session-rollover)
+continues the same stage in a fresh session at a limit, under a cumulative cap.
+`reviewTimeoutMs` only bounds optional advice. Outer keep-alives do not disable
 these limits, and reported-token budgets are not hard provider billing caps.
 
 - At most one unresolved run per filename and 16 in total, including recovered or detached sessions whose completion is unconfirmed. Admission errors distinguish a blocked filename from the total run limit.

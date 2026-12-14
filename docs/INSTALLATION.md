@@ -310,7 +310,9 @@ review an existing policy rather than replacing its external targets.
 Rules and CLI/account/region/infrastructure lists are advisory guidance, not an
 OS sandbox or model-mediated authorization. `reviewTimeoutMs` bounds optional
 advice; `runTimeoutMs` limits execution. Numeric `maxTokens` budgets the executing
-actor's reported tokens per sweep, excluding the supervisor; `null` disables that cap.
+actor's reported tokens (excluding the supervisor); `null` disables that cap.
+Optionally set [bounded session rollover](SUPERVISED_BUILDS.md#bounded-session-rollover)
+to allocate that budget per session under a separate cumulative limit.
 See [runtime policy](SUPERVISED_BUILDS.md#runtime-policy) and the external
 checkout's `script/spec-supervisor.md` for the complete contract and recovery rules.
 

@@ -838,6 +838,13 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
     if stage.is_some() && snapshot.is_none() {
         snapshot = Some(content.clone());
     }
+    // Continuations keep feedback and requirements separate. A fresh rollover
+    // session has no transcript, and approval is bound to the original spec.
+    let original_snapshot = if session_id.is_some() {
+        snapshot.as_deref().unwrap_or("").to_owned()
+    } else {
+        String::new()
+    };
     let handoff_bytes = approved_handoff
         .as_ref()
         .map(serde_json::to_vec)
@@ -1040,6 +1047,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 handoff_bytes.len(),
                 binding.checkout_id(),
                 &serde_json::to_string(task).unwrap(),
+                original_snapshot.len(),
             )
         } else {
             source_remote.isolated_workflow_command(
@@ -1051,6 +1059,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
                 stage.as_deref().unwrap(),
                 handoff_bytes.len(),
                 binding.checkout_id(),
+                original_snapshot.len(),
             )
         }
     } else if let Some(stage) = &stage {
@@ -1062,6 +1071,7 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             profile_bytes.len(),
             stage,
             handoff_bytes.len(),
+            original_snapshot.len(),
         )
     } else if !profile_bytes.is_empty() {
         remote.execution_command(
@@ -1140,13 +1150,14 @@ async fn start_run(app: App, input: RunInput) -> Result<Json<serde_json::Value>>
             },
         );
         // EOF only detaches. Stop sends a distinct control byte after the entire
-        // snapshot, optimization spec, profile, and handoff, so an early Stop cannot corrupt them.
+        // snapshot/feedback, optimization spec, profile, handoff, and original spec.
         let mut control = stopped.clone();
         let mut upload = tokio::spawn(async move {
             stdin.write_all(content.as_bytes()).await?;
             stdin.write_all(optimization_spec.as_bytes()).await?;
             stdin.write_all(&profile_bytes).await?;
             stdin.write_all(&handoff_bytes).await?;
+            stdin.write_all(original_snapshot.as_bytes()).await?;
             drop(profile_bytes);
             let _ = control.changed().await;
             if *control.borrow() == RunControl::Cancel {
@@ -1345,7 +1356,7 @@ async fn output_log(
         && job
             .memory
             .as_ref()
-            .is_some_and(|memory| memory.session_id.is_none())
+            .is_some_and(|memory| job.recover || memory.session_id.is_none())
     {
         remote.session_id(&id, &name).await.ok()
     } else {

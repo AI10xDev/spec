@@ -343,8 +343,8 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
     } else {
         None
     };
-    // Session metadata is optional: an absent capture must not obscure verified
-    // terminal status or prevent recovery of builds from older launchers.
+    // Look up the final session even for a continuation: rollover can advance it.
+    // Missing session metadata must not obscure verified terminal status.
     let observed_at = memory::now();
     let needs_session = app.jobs.lock().unwrap().iter().any(|job| {
         job.id == id
@@ -353,7 +353,7 @@ pub(super) async fn refresh_locked(app: &App, id: &str, cancel: bool) -> Result<
             && job
                 .memory
                 .as_ref()
-                .is_some_and(|memory| memory.session_id.is_none())
+                .is_some_and(|memory| job.stage.is_some() || memory.session_id.is_none())
     });
     let session_id = if needs_session
         && snapshot

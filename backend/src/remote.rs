@@ -283,6 +283,7 @@ impl Remote {
             },
             0,
             "",
+            0,
         )
     }
 
@@ -296,6 +297,7 @@ impl Remote {
         profile_bytes: usize,
         stage: &str,
         handoff_bytes: usize,
+        original_snapshot_bytes: usize,
     ) -> Command {
         self.staged_command(
             bytes,
@@ -312,6 +314,7 @@ impl Remote {
             stage,
             handoff_bytes,
             "",
+            original_snapshot_bytes,
         )
     }
 
@@ -328,6 +331,7 @@ impl Remote {
         stage: &str,
         handoff_bytes: usize,
         checkout_id: &str,
+        original_snapshot_bytes: usize,
     ) -> Command {
         self.staged_command(
             bytes,
@@ -344,6 +348,7 @@ impl Remote {
             stage,
             handoff_bytes,
             checkout_id,
+            original_snapshot_bytes,
         )
     }
 
@@ -360,9 +365,10 @@ impl Remote {
         stage: &str,
         handoff_bytes: usize,
         checkout_id: &str,
+        original_snapshot_bytes: usize,
     ) -> Command {
         self.ssh(format!(
-            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} '' '' {}",
             quote(include_str!("remote-build.bash")),
             quote(&self.directory),
             bytes,
@@ -379,6 +385,7 @@ impl Remote {
             quote(stage),
             quote(&handoff_bytes.to_string()),
             quote(checkout_id),
+            original_snapshot_bytes,
         ))
     }
 
@@ -775,9 +782,10 @@ impl Remote {
         handoff_bytes: usize,
         checkout: &str,
         task: &str,
+        original_snapshot_bytes: usize,
     ) -> Command {
         self.ssh(format!(
-            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "bash -c {} -- {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             quote(include_str!("remote-build.bash")),
             quote(&self.directory),
             bytes,
@@ -799,7 +807,8 @@ impl Remote {
             handoff_bytes,
             quote(checkout),
             quote(task),
-            quote(include_str!("maintenance-task.py"))
+            quote(include_str!("maintenance-task.py")),
+            original_snapshot_bytes,
         ))
     }
 

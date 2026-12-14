@@ -734,7 +734,7 @@ print("not the result report")
         let id = Uuid::new_v4().to_string();
         let handoff = if stage == "integrator" { original } else { "" };
         let mut command =
-            remote.workflow_command(15, &id, "a.md", session, 0, stage, handoff.len());
+            remote.workflow_command(15, &id, "a.md", session, 0, stage, handoff.len(), 0);
         command
             .env("EXPECTED_SESSION", session)
             .env("EXPECTED_HANDOFF", handoff)
@@ -881,6 +881,7 @@ async fn workflow_validates_handoff_and_upload_order_before_runner() {
                 0,
                 "integrator",
                 handoff.len(),
+                0,
             ),
             &format!("x{handoff}"),
         )
@@ -894,7 +895,7 @@ async fn workflow_validates_handoff_and_upload_order_before_runner() {
         ("integrator", 738305),
     ] {
         let output = launch(
-            remote.workflow_command(0, &Uuid::new_v4().to_string(), "a.md", "", 0, stage, bytes),
+            remote.workflow_command(0, &Uuid::new_v4().to_string(), "a.md", "", 0, stage, bytes, 0),
             "",
         )
         .await;
@@ -913,6 +914,7 @@ async fn workflow_validates_handoff_and_upload_order_before_runner() {
             profile.len(),
             "integrator",
             handoff.len(),
+            0,
         ),
         &format!("x{profile}{handoff}"),
     )
@@ -928,7 +930,7 @@ async fn workflow_validates_handoff_and_upload_order_before_runner() {
     // A short handoff closes stdin before launch; the control stream is not data.
     let id = Uuid::new_v4().to_string();
     let mut child = remote
-        .workflow_command(0, &id, "a.md", "", 0, "integrator", handoff.len() + 1)
+        .workflow_command(0, &id, "a.md", "", 0, "integrator", handoff.len() + 1, 0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

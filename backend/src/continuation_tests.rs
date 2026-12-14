@@ -20,7 +20,14 @@ run() {
         printf 'Recommended option: implement the feature.\n'
         return
     fi
-    [[ $SPEC_BUILD_SESSION_ID == ses_Router123 ]] || return 91
+    [[ $SPEC_BUILD_SESSION_ID == ses_Router123 || $SPEC_BUILD_SESSION_ID == ses_Leaf123 ]] || return 91
+    [[ $(cat -- "$SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE") == $'# Completed requirement\nPending requirement' ]] || return 92
+    hash=$(sha256sum -- "$SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE") || return 93
+    grep -Fq "\"snapshot_sha256\":\"${hash%% *}\"" "$SPEC_BUILD_INSTRUCTIONS_FILE" || return 94
+    if [[ -f "$HOME/rollover" ]]; then
+        printf 'ses_Leaf123\n' > "$SPEC_BUILD_SESSION_FILE.tmp"
+        mv -T -- "$SPEC_BUILD_SESSION_FILE.tmp" "$SPEC_BUILD_SESSION_FILE"
+    fi
     printf 'continue\n' >> "$HOME/launches"
     cat -- "$1"
     printf '\n'
@@ -129,6 +136,7 @@ async fn continuation_after_restart_uses_fixed_prompt_and_preserves_saved_file()
         "ses_Router123\n"
     );
     assert!(!next_directory.join("snapshot.md").exists());
+    assert!(!next_directory.join("original-snapshot.md").exists());
     assert_eq!(fs::read(directory.join("a.md.out")).unwrap(), original_log);
     assert_eq!(
         read(root.path(), "a.md").ok().unwrap().revision,
@@ -196,6 +204,7 @@ async fn continuation_custom_feedback_preserves_exact_text_and_captured_session(
             "ses_Router123\n"
         );
         assert!(!directory.join("snapshot.md").exists());
+        assert!(!directory.join("original-snapshot.md").exists());
         assert_eq!(fs::read(root.path().join("a.md")).unwrap(), saved);
         assert!(!root.path().join("injected").exists());
         assert!(!root.path().join("injected.md").exists());
@@ -203,6 +212,44 @@ async fn continuation_custom_feedback_preserves_exact_text_and_captured_session(
     assert_eq!(
         fs::read_to_string(root.path().join("launches")).unwrap(),
         "continue\ncontinue\ncontinue\n"
+    );
+}
+
+#[tokio::test]
+async fn continuation_recovers_and_uses_the_new_leaf_after_rollover() {
+    let root = tempfile::tempdir().unwrap();
+    let state = fixture(root.path());
+    let first = start_build(&state).await;
+    fs::write(root.path().join("rollover"), "").unwrap();
+    let next = request(
+        state.clone(),
+        "POST",
+        &format!("/api/runs/{first}/continue"),
+        body!({}),
+    )
+    .await;
+    assert_eq!(next.status(), StatusCode::OK);
+    let next = json(next).await["id"].as_str().unwrap().to_owned();
+    terminal(&state, &next, "completed").await;
+    let record = recovery::load(&state, &next).unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(
+        record.memory.unwrap().session_id.as_deref(),
+        Some("ses_Leaf123")
+    );
+    fs::remove_file(root.path().join("rollover")).unwrap();
+    let end = request(
+        state.clone(),
+        "POST",
+        &format!("/api/runs/{next}/continue"),
+        body!({}),
+    )
+    .await;
+    assert_eq!(end.status(), StatusCode::OK);
+    let end = json(end).await["id"].as_str().unwrap().to_owned();
+    terminal(&state, &end, "completed").await;
+    assert_eq!(
+        state.remote.as_ref().unwrap().session_id(&end, "a.md").await.unwrap(),
+        "ses_Leaf123"
     );
 }
 

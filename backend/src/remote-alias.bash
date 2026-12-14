@@ -20,6 +20,8 @@ readonly spec_build_session_file="${1%/*}/session-id"
 spec_build_run_directory=$(cd -P -- "${1%/*}" && pwd -P) || exit 125
 readonly spec_build_run_directory
 readonly spec_build_handoff_file="$spec_build_run_directory/handoff.json" spec_build_result_file="$spec_build_run_directory/result.json"
+readonly spec_build_original_snapshot="$spec_build_run_directory/original-snapshot.md"
+readonly spec_build_no_rollover=${SPEC_BUILD_NO_ROLLOVER:-}
 readonly spec_build_profile=${SPEC_EXECUTION_PROFILE:-}
 shopt -s expand_aliases
 # SSH/noninteractive shells often omit user-installed engines and Bun. Set up
@@ -30,7 +32,8 @@ if [[ -f "$HOME/.bash_aliases" ]]; then
     source "$HOME/.bash_aliases" || exit
 fi
 unset SPEC_SESSION_DIR KIBI_SPEC_SESSION OPENCODE_SESSION_ID SPEC_BUILD_SESSION_FILE SPEC_BUILD_SESSION_ID
-unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE
+unset SPEC_BUILD_STAGE SPEC_BUILD_HANDOFF_FILE SPEC_BUILD_RESULT_FILE SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE
+if [[ $spec_build_no_rollover == 1 ]]; then export SPEC_BUILD_NO_ROLLOVER=1; fi
 unset SPEC_EXECUTION_PROFILE SPEC_EXECUTION_API_KEY
 [[ -z $spec_build_profile ]] || export SPEC_EXECUTION_PROFILE="$spec_build_profile"
 export SPEC_BUILD_FOREGROUND=1 SPEC_BUILD_AUTO=1
@@ -65,6 +68,13 @@ if [[ $spec_build_mode == build ]]; then
     export SPEC_BUILD_SESSION_FILE="$spec_build_session_file" SPEC_BUILD_SESSION_ID="$session_id"
     export SPEC_BUILD_STAGE="$spec_build_stage" SPEC_BUILD_RESULT_FILE="$spec_build_result_file"
     [[ $spec_build_stage != integrator ]] || export SPEC_BUILD_HANDOFF_FILE="$spec_build_handoff_file"
+    if [[ -e $spec_build_original_snapshot || -L $spec_build_original_snapshot ]]; then
+        [[ -n $session_id && -f $spec_build_original_snapshot && ! -L $spec_build_original_snapshot &&
+            -O $spec_build_original_snapshot && $(stat -c %a -- "$spec_build_original_snapshot") == 600 &&
+            $(stat -c %h -- "$spec_build_original_snapshot") == 1 &&
+            $(stat -c %s -- "$spec_build_original_snapshot") -le 122880 ]] || exit 125
+        export SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE="$spec_build_original_snapshot"
+    fi
 else
     type spec >/dev/null 2>&1 || { echo '[remote] spec alias/function/launcher not found; configure ~/.bash_aliases' >&2; exit 127; }
 fi
@@ -118,7 +128,7 @@ try {
         // Legacy file-based mode settings merge over agent settings upstream.
         config.mode = {...(config.mode ?? {}), build: {...(config.mode?.build ?? {}), model: config.model}};
     }
-    const snapshot = fs.readFileSync(process.argv[6], "utf8");
+    const snapshot = fs.readFileSync(process.env.SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE || process.argv[6]);
     const snapshotHash = require("node:crypto").createHash("sha256").update(snapshot).digest("hex");
     const builderId = require("node:path").basename(require("node:path").dirname(process.argv[3])).replace(/^run-/, "");
     const assessment = process.argv[5] !== "builder" ? "If implementation reveals new risk or missing user input, stop and report it; automatic workflow authorization never expands scope or grants tool permissions." : `
