@@ -263,22 +263,25 @@ fresh sweep budget. These thresholds are not Azure TPM or hard billing caps.
 
 To enable rollover, add `sessionRollover` to the existing JSON block in the
 **trusted execution-host policy**. For example, this permits an initial session
-and up to two successors, with a 200,000-token threshold per session and a
+and up to ten successors, with a 200,000-token threshold per session and a
 600,000-token stop across the executing chain:
 
 ```json
 {
   "maxTokens": 200000,
-  "sessionRollover": { "maxDepth": 2, "maxTotalTokens": 600000 }
+  "sessionRollover": { "maxDepth": 10, "maxTotalTokens": 600000 }
 }
 ```
 
 This is a policy fragment, not a replacement policy. `maxDepth` is the number of
 successors allowed per sweep (1–10); `maxTotalTokens` is a positive, finite
 cumulative reported-token limit across the executing sessions, not the advisory
-supervisor. Use `maxTokens: null` for context-only rollover under the cumulative
-limit. Omitting `sessionRollover` preserves the existing behavior. Install the
-updated runner and rebuild/restart the Spec backend before enabling it; the
+supervisor, and may stop the sweep before the depth limit. Raising `maxDepth`
+does not change `maxTokens`, `maxTotalTokens` or `runTimeoutMs`. Use
+`maxTokens: null` for context-only rollover under the cumulative limit. Omitting
+`sessionRollover` preserves the existing behavior. Update the trusted host policy
+itself; this repository's versioned `Agent.md` is not that policy. New invocations
+load the updated policy; active runs retain the policy they started with. The
 backend supplies the original saved spec separately from continuation feedback.
 
 On the per-session token threshold (if there is still work) or a recognized

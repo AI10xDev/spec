@@ -90,9 +90,13 @@ within the reviewed scope, not proof that no bugs exist.
 
 `Session rollover depth limit reached` is an execution-host stop **inside a stage**,
 not the ten-cycle limit. A failed stage without a valid report blocks the batch
-instead of starting another cycle or inferring missing evidence. Inspect the popup
-output and retained work, then review a narrower batch if appropriate. No browser
-action changes or bypasses the [trusted runner policy](SUPERVISED_BUILDS.md#bounded-session-rollover).
+instead of starting another cycle or inferring missing evidence. If the limit is
+premature for the workload, ask the execution-host owner to raise the trusted
+policy's `sessionRollover.maxDepth` to 10; this leaves its cumulative-token and
+run-time caps unchanged. New invocations load that policy; an active run retains
+its original limit. If another cap is reached, inspect the popup output and retained
+work, then review a narrower batch if appropriate. No browser action changes or
+bypasses the [trusted runner policy](SUPERVISED_BUILDS.md#bounded-session-rollover).
 
 ## Cumulative local commits only
 

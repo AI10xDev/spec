@@ -971,6 +971,12 @@ describe("hierarchical session rollover", () => {
       policy: { ...rolloverPolicy, sessionRollover: { maxDepth: 2, maxTotalTokens: 41 } },
     })).rejects.toThrow("Run-wide reported token budget reached: 42/41")
     expect(budget.executionIDs).toHaveLength(2)
+    const extended = peer({ hierarchy: ["budget", "budget", "budget", "complete"] })
+    const extendedResult = await extended.run({
+      policy: { ...rolloverPolicy, sessionRollover: { maxDepth: 10, maxTotalTokens: 300 } },
+    })
+    expect(extendedResult.rollovers).toHaveLength(3)
+    expect(extended.executionIDs).toHaveLength(4)
     const depth = peer({ hierarchy: ["budget", "budget", "budget", "complete"] })
     await expect(depth.run({ policy: rolloverPolicy })).rejects.toThrow("Session rollover depth limit reached (2; token-budget)")
     expect(depth.executionIDs).toHaveLength(3)
