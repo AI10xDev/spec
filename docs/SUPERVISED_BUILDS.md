@@ -243,7 +243,7 @@ be owned, regular, nonsymlink and not writable by group/others, with one validat
 `spec-build-policy` JSON block. Each new invocation, including continuation,
 reloads it; an active runner keeps its loaded policy.
 
-[`../Agent.md`](../Agent.md) is a **versioned repository snapshot**, not that runtime
+The repository's `Agent.md` is a **versioned snapshot**, not that runtime
 policy. Its existing external targets and task-specific constraints are unchanged.
 Its older descriptions of Sol permission review and allowlists do not describe
 the current runner: `rules`, `cli`, `githubAccounts`, `regions` and `infrastructure`

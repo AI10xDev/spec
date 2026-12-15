@@ -78,6 +78,12 @@ function launch(mode = "normal", initial = true, messages: Record<string, string
       cwd: project,
       env: {
         ...process.env,
+        // This fixture exercises the legacy inbox, even when the test suite is
+        // launched by a supervised build. Leave the production guard intact.
+        SPEC_BUILD_SUPERVISED: undefined,
+        SPEC_BUILD_STAGE: undefined,
+        SPEC_BUILD_HANDOFF_FILE: undefined,
+        SPEC_BUILD_RESULT_FILE: undefined,
         SPEC_SESSION_DIR: inbox,
         KIBI_SPEC_SESSION: "1",
         SPEC_OPENCODE: executable,

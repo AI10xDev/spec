@@ -85,7 +85,8 @@ for (const { width, inline } of [
         await popup.setViewportSize({ width, height: 650 })
       }
       const panel = popup.getByRole("region", { name: "Performance", exact: true })
-      await expect(panel).toHaveCSS("background-color", "rgb(25, 25, 30)")
+      // The redesigned panel uses --surface-deep; its cards use --surface.
+      await expect(panel).toHaveCSS("background-color", "rgb(16, 16, 20)")
       return { popup, panel, bugs: panel.getByRole("switch", { name: "Bug review", exact: true }) }
     }
     let { popup, panel, bugs } = await open()

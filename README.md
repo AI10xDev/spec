@@ -8,6 +8,10 @@ You do not need a formal requirements document.
 Start with a small task such as fixing a form, adding a filter, or improving a
 README. Spec helps organize that work; you still review and test the changes.
 
+[Spec v0.1.16](docs/releases/v0.1.16.md) is a source-only release. It adds
+staged builds, a separate Performance review window, and research reports.
+See the release notes for upgrade guidance and validation status.
+
 Choose **Auto when safe** (the visible default for new editor launches) or
 **Review plan first**, then **Save & run**. A Builder explores and assesses the
 saved snapshot. Auto when safe may start one fresh Integrator for a clear,
@@ -41,7 +45,7 @@ handoff or stop the linked Integrator once started. See
 For the conversational setup flow, clone the release and run:
 
 ```sh
-git clone --branch v0.1.14 https://github.com/AI10xDev/spec.git
+git clone --branch v0.1.16 https://github.com/AI10xDev/spec.git
 cd spec
 ./setup.sh
 ```
@@ -85,7 +89,7 @@ bun --version
 ```
 
 If you chose Node.js instead of Bun, check `node --version` and `npm --version`.
-There is no prebuilt app installer in v0.1.14, so the first launch builds the app
+There is no prebuilt app installer in v0.1.16, so the first launch builds the app
 on your computer. You do not need a GPU.
 
 ### 2. Download And Start
@@ -93,7 +97,7 @@ on your computer. You do not need a GPU.
 In a terminal, from a folder where you keep projects, run:
 
 ```sh
-git clone --branch v0.1.14 https://github.com/AI10xDev/spec.git
+git clone --branch v0.1.16 https://github.com/AI10xDev/spec.git
 cd spec
 unset SPEC_COMMAND
 ./run.sh --local

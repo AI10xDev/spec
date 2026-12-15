@@ -182,7 +182,7 @@ these limits, and reported-token budgets are not hard provider billing caps.
 The Rust backend embeds the supervisor and sends it over SSH. To deploy this behavior, rebuild and restart the actual SSH-launching backend, not just the execution VM. Already-running supervisors retain their original behavior, including older watchdog deadlines.
 
 The external engine/runner, provider configuration and runtime `~/projects/Agent.md`
-require separate explicit host-owner installation. The repo's [Agent.md](../Agent.md)
+require separate explicit host-owner installation. The repo's `Agent.md`
 is only a versioned snapshot; editor changes do not deploy it. No live host
 deployment or provider validation was performed for this documentation update.
 

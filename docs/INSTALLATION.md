@@ -151,7 +151,7 @@ bash -n setup.sh
 From a directory where you keep source checkouts:
 
 ```sh
-git clone --branch v0.1.14 https://github.com/AI10xDev/spec.git
+git clone --branch v0.1.16 https://github.com/AI10xDev/spec.git
 cd spec
 unset SPEC_COMMAND
 ./run.sh --local
@@ -159,16 +159,17 @@ unset SPEC_COMMAND
 
 This selects the release tag in detached-HEAD mode. Use `git switch -c my-work`
 before making your own source commits. For the latest development branch instead,
-clone without `--branch v0.1.14`. If GitHub requests authentication, authenticate
+clone without `--branch v0.1.16`. If GitHub requests authentication, authenticate
 with an account that has repository access; never embed tokens in clone URLs.
 
 Alternatively, download **Source code (tar.gz)** or **Source code (zip)** from the
-[release page](https://github.com/AI10xDev/spec/releases/tag/v0.1.14), extract it,
+[release page](https://github.com/AI10xDev/spec/releases/tag/v0.1.16), extract it,
 and run `./run.sh --local` from the extracted directory. These archives exclude
-historical `.out` and `.spec-runs` artifacts. Git clones still contain tracked
-historical artifacts and history; archive exclusions are not a secret audit or
-history cleanup. An extracted archive has no Git metadata: obtain a new archive
-to upgrade rather than using the Git commands below.
+historical run artifacts and the host-specific `Agent.md` policy snapshot.
+Git clones still contain tracked historical artifacts and history; archive
+exclusions are not a secret audit or history cleanup. An extracted archive has
+no Git metadata: obtain a new archive to upgrade rather than using the Git
+commands below.
 
 The launcher installs frontend dependencies, typechecks/builds the UI, builds the
 release Rust backend, and starts it. It does not install a system service or a
@@ -293,8 +294,9 @@ The host owner must also install/review the runtime `~/projects/Agent.md`, or se
 an absolute `SPEC_AGENT_POLICY` in trusted remote `~/.bash_aliases`. It must be
 owned by the execution user, regular, nonsymlink, not writable by group/others,
 and contain exactly one valid `spec-build-policy` JSON block. Do not overwrite an
-existing host policy with the repository's versioned [Agent.md](../Agent.md): that
-is a snapshot with existing task-specific external targets, not an installer.
+existing host policy with the repository's versioned `Agent.md`: that is a
+snapshot with existing task-specific external targets, not an installer, and is
+omitted from generated source archives.
 For a new host, the external checkout supplies a complete schema/example; inspect
 it from that checkout before creating a policy appropriate to your own targets:
 
@@ -420,7 +422,7 @@ Do not force a checkout or discard work just to upgrade. Then select the release
 
 ```sh
 git fetch origin --tags
-git switch --detach v0.1.14
+git switch --detach v0.1.16
 ./build.sh
 ```
 
@@ -429,6 +431,9 @@ and SSH settings (`./run.sh --local` for editing only). Reconnect using the newl
 printed token URL. No automatic service restart occurs. Back up specs and private
 `.spec-output/` records; retain access to the settings file and original remote
 host/workspace for recovery. Do not publish those backups.
+
+See the [v0.1.16 release notes](releases/v0.1.16.md) before resuming staged
+builds on a separate execution host.
 
 Version v0.1.14 adds agent memory at `POST /api/memory/graphql`. Back up the
 entire `.spec-output/` directory, including JSON records and `memory.sqlite3`.

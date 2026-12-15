@@ -273,7 +273,7 @@ errors, missing model, timeouts and block/fix advice never veto execution.
 
 The trusted runtime policy is `~/projects/Agent.md` or an absolute
 `SPEC_AGENT_POLICY` override, reloaded per invocation. Missing/invalid policy
-blocks startup. The versioned [Agent.md](Agent.md) is a repository snapshot, not
+blocks startup. The versioned `Agent.md` is a repository snapshot, not
 deployed policy; its external targets remain unchanged. Its older model-review
 and allowlist descriptions do not change current semantics: policy rules and
 CLI/account/region/infrastructure lists are advisory, not a shell allowlist, IAM

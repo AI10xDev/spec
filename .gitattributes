@@ -1,3 +1,10 @@
 # Historical session artifacts must not ship in source release archives.
 /.spec-runs export-ignore
+/frontend/cache export-ignore
 *.out export-ignore
+# Historical specs with embedded output that do not match *.out.
+/backend_.md export-ignore
+/fix_ssh export-ignore
+/run_ export-ignore
+# This is a host-specific policy snapshot, not installation configuration.
+/Agent.md export-ignore

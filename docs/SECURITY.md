@@ -63,7 +63,7 @@ no model-mediated approval gate or forced repair loop.
 
 The runtime policy is trusted host `~/projects/Agent.md`, or an absolute
 `SPEC_AGENT_POLICY` override. Missing/invalid policy blocks startup; each invocation
-reloads it. The versioned [Agent.md](../Agent.md) is a snapshot, not the deployed
+reloads it. The versioned `Agent.md` is a snapshot, not the deployed
 file, and its existing external targets remain unchanged. Editor saves do not
 install policy. Policy rules and CLI/account/region/infrastructure lists are
 advisory prompt constraints, not shell allowlists, IAM or a sandbox. The older

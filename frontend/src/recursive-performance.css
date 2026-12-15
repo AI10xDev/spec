@@ -1,15 +1,25 @@
-.recursive-performance { border: 1px solid var(--border, #777); border-radius: .6rem; padding: .8rem; margin-block: .6rem; overflow-wrap: anywhere; }
-.recursive-performance h3 { margin: 0 0 .5rem; }
-.recursive-performance label { display: block; margin-block: .6rem; }
-.recursive-performance textarea, .recursive-performance select, .recursive-performance input:not([type=checkbox]) { display: block; box-sizing: border-box; width: 100%; min-width: 0; }
-.recursive-performance fieldset { min-width: 0; }
-.recursive-performance pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.recursive-performance button { white-space: normal; }
-.recursive-cycle-output { display: grid; gap: .55rem; padding: .7rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface-deep); }
-.recursive-cycle-output h3, .recursive-cycle-output h4, .recursive-cycle-output p { margin: 0; }
+.recursive-performance label { display: block; }
+.recursive-performance :is(textarea, select, input:not([type=checkbox])) { display: block; box-sizing: border-box; width: 100%; min-width: 0; margin-top: 4px; }
+.recursive-performance fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+}
+.recursive-performance legend { max-width: 100%; padding-inline: 6px; color: var(--output-text); font-weight: 650; }
+.recursive-performance > [role=status] { padding: 8px 10px; border: 1px solid var(--selected-border); border-radius: 6px; background: var(--selected); }
+.recursive-performance > button, .recursive-performance fieldset button { justify-self: start; }
+.recursive-performance > h4 { padding-top: 10px; border-top: 1px solid var(--border); }
+.recursive-performance :is(ol, ul) { margin-block: 0; padding-inline-start: 1.5em; }
+
+.recursive-cycle-output { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; padding: .7rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface-deep); }
 .recursive-output-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
-.recursive-output-heading label { margin: 0; font-size: .85rem; min-width: 0; }
-.recursive-output-heading select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: .25rem; }
+.recursive-output-heading label { font-size: .85rem; min-width: 0; max-width: 100%; }
 .recursive-stage-output { min-width: 0; border-top: 1px solid var(--border); padding-top: .4rem; }
-.recursive-cycle-output pre { min-height: 0; max-height: 11rem; padding: .3rem; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; }
+.performance-placeholder .recursive-cycle-output pre { min-height: 0; max-height: 11rem; overflow: auto; overscroll-behavior: contain; }
 .recursive-cycle-wait { display: grid; gap: .3rem; }

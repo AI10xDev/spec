@@ -152,7 +152,7 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
       <button ref={close} type="button" onClick={onClose}>Close Performance</button>
     </div>
     {view && !session?.bug_review && !session?.performance_review && !session?.cycle && <RecursivePerformance api={api} view={view} focused={focused} unsavedNames={unsavedNames} legacyLocked={busy || uncertain} onView={next => { sequence.current++; setView(next) }} />}
-    {view && <>
+    {view && <div className="maintenance-review-settings">
       <div className="maintenance-summary">
         <p role="status">{session?.status ?? "Off"}</p>
         <button disabled={busy || !session || (uncertain && !fresh) || (!uncertain && !session.bug_review && !session.performance_review && !session.cycle)} onClick={() => void update({ bug_review: false, performance_review: false })}>Stop both reviews</button>
@@ -163,14 +163,14 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
         {session?.status === "paused" && !session.cycle && <button disabled={busy || uncertain} onClick={() => void update({ resume: true })}>Resume after review</button>}
       </div>
       {session?.reason && <p>{session.reason}</p>}
-    </>}
-    <p>Continuous, bounded source reviews. Closing this panel does not stop enabled sessions. Recurring model use can incur costs; there is no cumulative session budget.</p>
+    </div>}
+    <p className="maintenance-warning">Continuous, bounded source reviews. Closing this panel does not stop enabled sessions. Recurring model use can incur costs; there is no cumulative session budget.</p>
     {!view && !error && <p role="status">Loading maintenance state…</p>}
     {error && <p role="alert">{error}</p>}
-    {uncertain && !busy && <p role="status">Operation outcome unknown. Reading state does not prove cancellation. Do not retry the operation. Stop both reviews after fresh readback to revoke prior admission; retained work still needs reconciliation.</p>}
+    {uncertain && !busy && <p className="maintenance-warning" role="status">Operation outcome unknown. Reading state does not prove cancellation. Do not retry the operation. Stop both reviews after fresh readback to revoke prior admission; retained work still needs reconciliation.</p>}
     {view && <>
-      <p style={{ overflowWrap: "anywhere" }}>Source: {view.source ?? "Not configured — configure the execution host in the backend."}<br />Bound spec: <output aria-label="Bound maintenance spec">{session?.name ?? "Not bound"}</output>{session && <> · saved revision <code>{session.revision.slice(0, 12)}</code></>}</p>
       <div className="maintenance-binding">
+        <p className="maintenance-source">Source: {view.source ?? "Not configured — configure the execution host in the backend."}<br />Bound spec: <output aria-label="Bound maintenance spec">{session?.name ?? "Not bound"}</output>{session && <> · saved revision <code>{session.revision.slice(0, 12)}</code></>}</p>
         <label htmlFor="maintenance-spec-choice">Spec to maintain</label>
         <select id="maintenance-spec-choice" value={choice} disabled={selectionLocked} onChange={e => setChoice(e.target.value)}>
           <option value="">Select a saved spec…</option>
@@ -180,8 +180,10 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
         <p>Binding keeps both reviews Off. The switches control the bound spec; changing editor tabs never retargets a session. Stop and reconcile owned work before rebinding.</p>
         {selectionError && <p role="alert">{selectionError}</p>}
         {choice && !candidate && !selectionError && <p role="status">Loading saved selection, or file no longer listed. Refresh the file list if needed.</p>}
-        <button disabled={selectionLocked || !view.source || !candidate?.revision || !!candidate?.dirty} onClick={() => void update({}, true)}>Bind selected saved spec{candidate ? `: ${candidate.name}` : ""}</button>
-        {choice && <button disabled={selectionLocked} onClick={() => setSelectionRefresh(n => n + 1)}>Refresh saved selection</button>}
+        <div className="maintenance-controls">
+          <button disabled={selectionLocked || !view.source || !candidate?.revision || !!candidate?.dirty} onClick={() => void update({}, true)}>Bind selected saved spec{candidate ? `: ${candidate.name}` : ""}</button>
+          {choice && <button disabled={selectionLocked} onClick={() => setSelectionRefresh(n => n + 1)}>Refresh saved selection</button>}
+        </div>
         {candidate?.dirty && <p>Save {candidate.name} in the editor before binding. Unsaved text is not uploaded.</p>}
       </div>
       <p>Publication requires a separate exact milestone review. Enabling a switch never authorizes GitHub issues, commits or pushes.</p>
@@ -189,9 +191,9 @@ export function PerformancePlaceholder({ api, files = [], unsavedNames = [], foc
       <p>Usage: unknown (not zero). Last milestone: {view.milestone?.status ?? "none proposed"}.</p>
       {session && <PublicationPanel session={session} milestone={view.milestone} busy={busy || uncertain} action={action} />}
       {session?.cycle && !session.bug_review && !session.performance_review && !view.milestone?.run_id && <button disabled={busy || uncertain} onClick={() => void action("/maintenance/recover-reservation", { version: session.version })}>Reconcile stopped reservation</button>}
-      {session?.cycle && <p style={{ overflowWrap: "anywhere" }}>Owned {session.cycle.mode} cycle: <code>{session.cycle.id}</code>. Use the associated spec’s output to inspect its Builder/Integrator.</p>}
-      {session?.last_run && <p style={{ overflowWrap: "anywhere" }}>Last run: <code>{session.last_run}</code></p>}
-      {session?.report && <details><summary>Last local findings (unverified agent report)</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{session.report}</pre></details>}
+      {session?.cycle && <p>Owned {session.cycle.mode} cycle: <code>{session.cycle.id}</code>. Use the associated spec’s output to inspect its Builder/Integrator.</p>}
+      {session?.last_run && <p>Last run: <code>{session.last_run}</code></p>}
+      {session?.report && <details><summary>Last local findings (unverified agent report)</summary><pre>{session.report}</pre></details>}
     </>}
   </section>
 }

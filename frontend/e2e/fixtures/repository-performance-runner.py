@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from typing import Any
 
 if sys.argv[1:] == ['--workflow-version']:
     print('spec-workflow-v1')
@@ -37,11 +38,13 @@ if snapshot.startswith('Server-generated batch-bound local commit only.'):
     wait_for('allow-commit')
     request = json.loads(snapshot.split('REQUEST_JSON\n')[1].split('\nHELPER_PYTHON')[0])
     helper = snapshot.split('HELPER_PYTHON\n```python\n')[1].rsplit('\n```', 1)[0]
-    ns = {'__name__': 'fixture_task'}
+    ns: dict[str, Any] = {'__name__': 'fixture_task'}
     exec(helper, ns)
     report = json.dumps(ns['commit'](Path.cwd(), request['plan']))
 else:
-    iteration = int(re.match(r'Recursive maintenance cycle (\d+)/10', snapshot)[1])
+    cycle = re.match(r'Recursive maintenance cycle (\d+)/10', snapshot)
+    assert cycle is not None, 'Expected a recursive maintenance cycle snapshot'
+    iteration = int(cycle[1])
     assert 'Reviewed GitHub repository: https://github.com/ai10xdev/spec\n' in snapshot
     assert 'There is no saved spec.' in snapshot
     with (home / 'launches').open('a') as launches:

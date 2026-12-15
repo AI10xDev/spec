@@ -455,31 +455,90 @@ input::placeholder { color: var(--subtle); opacity: 1; }
   .topbar { flex-wrap: wrap; }
 }
 
-/* Keep enough workspace height to switch focused files while this panel is open. */
-.performance-placeholder { flex-shrink: 0; max-height: min(65dvh, max(160px, calc(100dvh - 430px))); overflow: auto; padding: 16px 24px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-wrap: anywhere; }
-.performance-placeholder p { color: var(--muted); }
-.performance-window-body .performance-placeholder { min-height: 100dvh; max-height: none; border: none; }
+/* Shared by the detached window and the height-bounded inline panel. */
+.performance-placeholder {
+  --performance-inset: clamp(12px, 3vw, 24px);
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  max-height: min(65dvh, max(160px, calc(100dvh - 430px)));
+  overflow: auto;
+  padding: 12px var(--performance-inset) 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-deep);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* Keep the first action visible when the inline panel has only 160px. */
+@media (max-height: 480px) {
+  .performance-placeholder { --performance-inset: 10px; gap: 8px; }
+}
+.performance-window-body .performance-placeholder { min-height: 100dvh; max-height: none; border: 0; }
+.performance-placeholder p { margin: 0; color: var(--muted); }
+.performance-placeholder strong, .performance-placeholder code, .performance-placeholder output { color: var(--text); }
 .performance-window-notice { margin: 0; padding: 8px 16px; overflow-wrap: anywhere; color: var(--muted); }
-/* Put Stop/status before long source and binding guidance, without a sticky overlay
-   that would obscure the rest of a short/zoomed panel. Focus starts at Close. */
-.maintenance-heading, .maintenance-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.maintenance-heading h2, .maintenance-summary p { margin: 0; }
-.maintenance-summary p { flex: 1; min-width: 0; }
-.maintenance-heading button, .maintenance-summary button { max-width: 100%; overflow-wrap: anywhere; }
-@media (max-width: 780px) { .performance-placeholder { padding: 12px; } }
-.maintenance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.maintenance-controls label { display: flex; align-items: center; gap: 6px; }
-.maintenance-controls button { max-width: 100%; overflow-wrap: anywhere; }
-.maintenance-binding { margin-block: 12px; }
-.maintenance-binding label { display: grid; gap: 6px; max-width: 800px; }
-.maintenance-binding select { width: 100%; min-width: 0; padding: 8px; font: inherit; color: var(--text); background: var(--surface-deep); border: 1px solid var(--border); border-radius: 6px; }
-.maintenance-binding button { max-width: 100%; margin: 4px 8px 4px 0; overflow-wrap: anywhere; }
-.maintenance-binding select:focus-visible { outline: 2px solid var(--accent); }
-.maintenance-publication { border-top: 1px solid var(--border); margin-block: 16px; padding-block: 12px; }
-.maintenance-publication form { display: grid; gap: 10px; max-width: 800px; }
+
+/* Non-sticky so it never covers a focused control at short viewport heights. */
+.performance-placeholder :is(.maintenance-heading, .maintenance-summary) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.performance-placeholder .maintenance-heading { border-top: 3px solid var(--border); border-image: var(--rainbow) 1; padding-top: 12px; }
+.maintenance-heading h2 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
+.performance-placeholder button { max-width: 100%; min-height: 36px; white-space: normal; overflow-wrap: anywhere; }
+.performance-placeholder :is(.maintenance-review-settings, .maintenance-binding, .maintenance-publication, .recursive-performance) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: var(--performance-inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.performance-placeholder :is(h3, h4) { margin: 0; line-height: 1.35; }
+.performance-placeholder h3 { font-size: 1.1rem; }
+.performance-placeholder [role=status] { color: var(--output-text); }
+.performance-placeholder .maintenance-summary p { padding: 4px 10px; border-radius: 6px; background: var(--selected); border: 1px solid var(--selected-border); font-weight: 650; }
+.performance-placeholder .maintenance-summary button:not(:disabled) { color: var(--error-text); }
+.performance-placeholder .maintenance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.maintenance-review-settings .maintenance-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 140px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+}
+.performance-placeholder input[type=checkbox] { flex: none; accent-color: var(--accent); }
+.performance-placeholder .maintenance-source { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.performance-placeholder .maintenance-binding > label { font-weight: 650; }
+.performance-placeholder :is(select, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-deep);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.performance-placeholder textarea { resize: vertical; }
+.performance-placeholder :is(select, summary, input[type=checkbox]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.performance-placeholder :is(.maintenance-warning, [role=alert]) { padding: 10px 12px; border-inline-start: 3px solid currentColor; border-radius: 4px; }
+.performance-placeholder .maintenance-warning { color: #ffd18e; background: var(--surface-raised); }
+.performance-placeholder [role=alert] { color: var(--error-text); background: var(--error-bg); }
+.performance-placeholder details { min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.performance-placeholder summary { cursor: pointer; color: var(--output-text); }
+.performance-placeholder pre { margin: 8px 0 0; padding: 10px; border-radius: 6px; background: var(--surface-deep); color: var(--output-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.maintenance-publication form, .maintenance-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: 800px; }
 .maintenance-publication form label { display: grid; gap: 4px; }
-.maintenance-publication input, .maintenance-publication select, .maintenance-publication textarea { max-width: 100%; min-width: 0; }
-.maintenance-publication pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30dvh; overflow: auto; }
-.maintenance-publication code { overflow-wrap: anywhere; }
-.maintenance-review { display: grid; gap: 10px; }
+.maintenance-publication input { max-width: 100%; min-width: 0; }
+.maintenance-publication pre { max-height: 30dvh; overflow: auto; }
 .maintenance-review label { display: flex; align-items: start; gap: 8px; }
