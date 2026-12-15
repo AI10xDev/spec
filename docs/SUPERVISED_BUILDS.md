@@ -261,28 +261,34 @@ fresh sweep budget. These thresholds are not Azure TPM or hard billing caps.
 
 ### Bounded session rollover
 
-To enable rollover, add `sessionRollover` to the existing JSON block in the
-**trusted execution-host policy**. For example, this permits an initial session
-and up to ten successors, with a 200,000-token threshold per session and a
-600,000-token stop across the executing chain:
+To try context-driven rollover on one scoped build, update the existing JSON
+block in a **trusted execution-host policy**. With `maxTokens: null`, the runner
+does not replace a session merely because its total usage has reached a token
+threshold. This example keeps ten successors, a 600,000 reported-token cap
+across the executing chain, and a one-hour deadline:
 
 ```json
 {
-  "maxTokens": 200000,
-  "sessionRollover": { "maxDepth": 10, "maxTotalTokens": 600000 }
+  "maxTokens": null,
+  "sessionRollover": { "maxDepth": 10, "maxTotalTokens": 600000 },
+  "runTimeoutMs": 3600000
 }
 ```
 
-This is a policy fragment, not a replacement policy. `maxDepth` is the number of
-successors allowed per sweep (1–10); `maxTotalTokens` is a positive, finite
-cumulative reported-token limit across the executing sessions, not the advisory
-supervisor, and may stop the sweep before the depth limit. Raising `maxDepth`
-does not change `maxTokens`, `maxTotalTokens` or `runTimeoutMs`. Use
-`maxTokens: null` for context-only rollover under the cumulative limit. Omitting
-`sessionRollover` preserves the existing behavior. Update the trusted host policy
-itself; this repository's versioned `Agent.md` is not that policy. New invocations
-load the updated policy; active runs retain the policy they started with. The
-backend supplies the original saved spec separately from continuation feedback.
+This is a policy fragment, not a replacement policy. Keep the existing depth
+and time limits if they are tighter and choose a finite cumulative budget for
+the trial. `maxDepth` is the number of successors allowed per sweep (1–10);
+`maxTotalTokens` counts usage across the executing sessions, excluding the
+advisory supervisor. The budget or deadline can stop the stage before it reaches
+the model's context limit. Set a numeric `maxTokens` (for example, `200000`) for a
+per-session usage threshold as well. Omitting `sessionRollover` preserves the
+behavior without successors.
+
+The host owner can use a private copy of the existing policy selected by
+`SPEC_AGENT_POLICY` for the trial, then restore the usual selection. This
+repository's `Agent.md` is not the runtime policy. New invocations load the
+selected policy; active runs retain the policy they started with. The backend
+supplies the original saved spec separately from continuation feedback.
 
 On the per-session token threshold (if there is still work) or a recognized
 context overflow/automatic compaction, the runner interrupts the executing
@@ -311,6 +317,20 @@ Usage is counted after model steps, so in-flight work and hidden retries may
 exceed the threshold. If compaction, an overflow or interruption leaves usage
 unaccounted for, the reported total is only a lower bound. Use provider-side
 limits for rate or cost controls.
+
+In **Output & logs**, check the executing stage's `context policy` line for
+`rollover=context-only` and the active bounds. At the end of the stage, the
+`context usage` line reports the largest input of any observed model step,
+including cache reads and writes, across the initial and replacement sessions.
+It records the peak's session ID and its percentage of the OpenCode catalog's
+input window (the smaller positive value of `limit.input` and `limit.context`,
+or the one available). It does not add up inputs across requests or include
+output, reasoning, or advisory usage. A missing limit or input is `unknown`;
+`coverage=partial` means interruptions, compaction, or missing usage could have
+hidden a higher peak. Only numeric metrics and session/model IDs are logged,
+not prompt or tool contents. This is a comparison to the catalog, not a
+provider guarantee: automatic compaction reserves headroom, and Sol pacing
+can keep requests below the catalog window even in context-only mode.
 
 ### Checking an Azure token rate limit
 

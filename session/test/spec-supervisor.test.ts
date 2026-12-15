@@ -78,6 +78,7 @@ function peer(
     badAdmission?: boolean
     blockPlan?: boolean
     catalogDelay?: boolean
+    catalogLimits?: Record<string, unknown>
     apiAlias?: boolean
     wrongStepModel?: boolean
     wrongExecutionAgent?: boolean
@@ -91,7 +92,7 @@ function peer(
     probeEffect?: "allow" | "deny"
     probeWrongID?: boolean
     probeRejectFailure?: boolean
-    hierarchy?: readonly ("budget" | "context" | "compaction" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
+    hierarchy?: readonly ("budget" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
     leaveParentActive?: boolean
     resumeRetiredParent?: boolean
     rejectChildPreflight?: boolean
@@ -222,6 +223,7 @@ function peer(
                 : (options.onlyModel ? [options.onlyModel] : [astra, sol]).map((id) => ({
                   providerID: "azure", id,
                   enabled: true,
+                  limit: options.catalogLimits?.[id],
                   api: { type: "native", id: options.apiAlias ? `deployment-${id}` : id, settings: {} },
                 })),
         }
@@ -369,6 +371,16 @@ function peer(
         } else if (pass === "unsettled-tool") {
           const message = start("builder")
           event(sessionID, "session.next.tool.called", { assistantMessageID: message, callID: "still_running", tool: "bash", input: {} })
+          event(sessionID, "session.next.compaction.started", { reason: "auto" })
+        } else if (pass === "compaction-after-steps") {
+          complete("builder", "Inspected the requirements.", undefined, "tool-calls")
+          const message = start("builder")
+          event(sessionID, "session.next.step.ended", {
+            assistantMessageID: message,
+            finish: "tool-calls",
+            tokens: { input: 9, output: 2, reasoning: 2, cache: { read: 6, write: 2 } },
+          })
+          running.add(sessionID)
           event(sessionID, "session.next.compaction.started", { reason: "auto" })
         } else if (pass === "compaction" || pass === "manual-compaction") {
           if (options.settleLate) delayedStep = { sessionID, message: start("builder") }
@@ -904,6 +916,75 @@ describe("spec supervisor orchestration", () => {
     expect(server.calls.some((call) => call.route.endsWith("/prompt"))).toBe(false)
     expect(server.calls.some((call) => call.route.endsWith("/interrupt"))).toBe(false)
     expect(server.calls.some((call) => call.route.endsWith("/permission") && call.body !== undefined)).toBe(false)
+  })
+})
+
+describe("executing context diagnostics", () => {
+  const contextPolicy = { ...rolloverPolicy, maxTokens: null }
+
+  test("context-only rollover lets a stage pass its old budget and reports the peak input across sessions", async () => {
+    const server = peer({
+      hierarchy: ["compaction-after-steps", "complete"],
+      catalogLimits: { [sol]: { context: 48, input: 40, output: 8 }, [astra]: { context: 100 } },
+      supervisorTokens: 200000,
+      usage: "duplicate",
+    })
+    const result = await server.run({
+      stage: "integrator",
+      handoff: { version: 1, stage: "builder", report },
+      policy: contextPolicy,
+    })
+    expect(result).toMatchObject({
+      builderTokens: 63,
+      rollovers: [expect.objectContaining({ reason: "context-limit", parentReportedTokens: 42 })],
+    })
+    expect(server.executionIDs).toHaveLength(2)
+    const [initial, successor] = server.executionIDs
+    expect(server.output).toContainEqual({
+      role: "runner",
+      sessionID: initial,
+      value: "Integrator context policy rollover=context-only maxTokens=off maxDepth=2 maxTotalTokens=80 runTimeoutMs=5000",
+    })
+    expect(server.output.filter(({ value }) => value.includes(" context usage "))).toEqual([{
+      role: "runner",
+      sessionID: successor,
+      value: `Integrator context usage model=azure/${sol} peakInputTokens=17 peakSession=${initial} inputWindowTokens=40 utilization=42.5% catalogContextTokens=48 catalogInputTokens=40 inputSamples=3 coverage=partial`,
+    }])
+  })
+
+  test.each([
+    [{ context: 20, input: 28 }, "inputWindowTokens=20 utilization=70.0%"],
+    [{ context: 28 }, "inputWindowTokens=28 utilization=50.0%"],
+    [{ input: 28 }, "inputWindowTokens=28 utilization=50.0%"],
+    [{ context: 0, input: "28" }, "inputWindowTokens=unknown utilization=unknown"],
+    [undefined, "inputWindowTokens=unknown utilization=unknown"],
+  ] as const)("compares against the available catalog limits: %j", async (limit, fields) => {
+    const server = peer({ catalogLimits: { [astra]: limit } })
+    expect((await server.run()).report).toBe(report)
+    const sample = server.output.find(({ value }) => value.startsWith("Builder context usage "))
+    expect(sample?.value).toContain("peakInputTokens=14")
+    expect(sample?.value).toContain(fields)
+    expect(sample?.value).toContain("inputSamples=1 coverage=reported-steps")
+  })
+
+  test("reports a partial peak when the run-wide budget stops context-only mode", async () => {
+    const server = peer({ hierarchy: ["compaction-after-steps", "complete"], catalogLimits: { [astra]: { context: 40 } } })
+    await expect(server.run({
+      policy: { ...contextPolicy, sessionRollover: { ...contextPolicy.sessionRollover, maxTotalTokens: 35 } },
+    })).rejects.toThrow("Run-wide reported token budget reached: 42/35")
+    expect(server.executionIDs).toHaveLength(1)
+    const sample = server.output.find(({ value }) => value.startsWith("Builder context usage "))
+    expect(sample?.value).toContain("peakInputTokens=17")
+    expect(sample?.value).toContain("inputSamples=2 coverage=partial")
+  })
+
+  test("does not report zero utilization when a request fails without input usage", async () => {
+    const server = peer({ failure: "model", catalogLimits: { [astra]: { context: 40 } } })
+    await expect(server.run()).rejects.toThrow("Builder (azure/gpt-6.2-astra) failed")
+    const sample = server.output.find(({ value }) => value.startsWith("Builder context usage "))
+    expect(sample?.value).toContain("peakInputTokens=unknown")
+    expect(sample?.value).toContain("inputWindowTokens=40 utilization=unknown")
+    expect(sample?.value).toContain("inputSamples=0 coverage=unavailable")
   })
 })
 

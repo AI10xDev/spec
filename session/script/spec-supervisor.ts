@@ -390,6 +390,15 @@ const id = (prefix: string) => `${prefix}_${randomBytes(16).toString("hex")}`
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const asRecord = (value: unknown) => value && typeof value === "object" ? value as Record<string, unknown> : undefined
 
+function catalogInputWindow(value: unknown) {
+  const limit = asRecord(value)
+  const positive = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined
+  const context = positive(limit?.context)
+  const input = positive(limit?.input)
+  const window = input === undefined || context === undefined ? input ?? context : Math.min(input, context)
+  return { context, input, window }
+}
+
 function isContextLimit(value: unknown) {
   const error = asRecord(value)
   const data = asRecord(error?.data)
@@ -462,6 +471,10 @@ export async function coordinate(input: {
   let total = 0
   let builderTokens = 0
   let usageUnresolved = false
+  let modelWindow: ReturnType<typeof catalogInputWindow> | undefined
+  let peakInput: { tokens: number; sessionID: string } | undefined
+  let inputSamples = 0
+  let inputUsageMissing = false
   let queue: Promise<unknown> = Promise.resolve()
   const jobs = new Set<Promise<unknown>>()
   const claims: Awaited<ReturnType<typeof claimSession>>[] = []
@@ -473,12 +486,21 @@ export async function coordinate(input: {
     const counts = [tokens.input, tokens.output, tokens.reasoning, cache.read, cache.write]
     if (counts.some((count) => typeof count !== "number" || !Number.isSafeInteger(count) || count < 0))
       throw new Error("Missing or invalid usage")
-    const used = (counts as number[]).reduce((sum, count) => sum + count, 0)
+    const [uncachedInput, outputTokens, reasoning, cacheRead, cacheWrite] = counts as number[]
+    // V2 reports uncached and cached input separately. All of it occupies the input window.
+    const inputTokens = uncachedInput + cacheRead + cacheWrite
+    const used = inputTokens + outputTokens + reasoning
     if (!used && !allowZero) throw new Error("Missing usage: zero-only step settlement")
     if (!Number.isSafeInteger(total + used)) throw new Error("Reported usage counter overflow")
     current.tokens += used
     total += used
     if (role === "builder") {
+      if (inputTokens > 0) {
+        inputSamples++
+        if (!peakInput || inputTokens > peakInput.tokens) peakInput = { tokens: inputTokens, sessionID: current.id }
+      } else {
+        inputUsageMissing = true
+      }
       builderTokens += used
       if (totalTokenLimit !== undefined && builderTokens >= totalTokenLimit)
         throw new Error(`Run-wide reported token budget reached: ${builderTokens}/${totalTokenLimit}`)
@@ -895,6 +917,7 @@ export async function coordinate(input: {
       if (matches.length > 1) throw new Error("Ambiguous V2 model catalog")
       if (matches[0]?.enabled === true) {
         actors.builder.apiModelID = text(object(matches[0].api).id)
+        modelWindow = catalogInputWindow(matches[0].limit)
         break
       }
       if (Date.now() >= catalogDeadline) throw new Error(`Required ${stage} model azure/${models.builder.id} unavailable; no fallback`)
@@ -985,6 +1008,12 @@ export async function coordinate(input: {
     }
     await setup("builder")
     await preflightBuilder()
+    const rolloverMode = !rolloverPolicy ? "disabled" : policy.maxTokens === null ? "context-only" : "token-or-context"
+    output(
+      "runner",
+      actors.builder.id,
+      `${label} context policy rollover=${rolloverMode} maxTokens=${policy.maxTokens ?? "off"} maxDepth=${rolloverPolicy?.maxDepth ?? "off"} maxTotalTokens=${totalTokenLimit ?? "off"} runTimeoutMs=${policy.runTimeoutMs}`,
+    )
     for (const role of ["builder", "supervisor"] as const)
       output("tasks", actors[role].id, `# Todos (${role === "builder" ? label : "Supervisor"})\n\n`)
     output(
@@ -1158,6 +1187,17 @@ export async function coordinate(input: {
         ),
     )
     const unsettled = [actors.builder, ...retired.values()].reduce((sum, current) => sum + current.active.size, 0)
+    if (modelWindow) {
+      const { context, input, window } = modelWindow
+      const utilization = peakInput && window ? `${(100 * peakInput.tokens / window).toFixed(1)}%` : "unknown"
+      const coverage = !peakInput ? "unavailable"
+        : failure || usageUnresolved || unsettled || inputUsageMissing ? "partial" : "reported-steps"
+      output(
+        "runner",
+        actors.builder.id,
+        `${label} context usage model=${models.builder.providerID}/${models.builder.id} peakInputTokens=${peakInput?.tokens ?? "unknown"} peakSession=${peakInput?.sessionID ?? "unknown"} inputWindowTokens=${window ?? "unknown"} utilization=${utilization} catalogContextTokens=${context ?? "unknown"} catalogInputTokens=${input ?? "unknown"} inputSamples=${inputSamples} coverage=${coverage}`,
+      )
+    }
     for (const role of ["builder", "supervisor"] as const) {
       const current = actors[role]
       // The executing actor's stop is not an advisory failure. In particular a
