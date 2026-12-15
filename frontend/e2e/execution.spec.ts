@@ -35,6 +35,13 @@ if (stage !== "builder" && stage !== "integrator") process.exit(95)
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT)
 const instructions = fs.readFileSync(config.instructions.at(-1), "utf8")
 if (!instructions.includes("Apply the stage scope above only to pending requirements; retain completed requirements as context.") || !instructions.includes("Stage scope for this invocation: " + stage + ".")) process.exit(94)
+if (stage === "integrator" && content.startsWith("ROLLOVER-")) {
+  fs.appendFileSync(${JSON.stringify(path.join(directory, "launches"))}, "launch\\n")
+  const fixture = require("node:child_process").spawn("bun", [${JSON.stringify(path.resolve("../session/test/fixtures/rollover-workflow.ts"))}, process.argv[2], content.startsWith("ROLLOVER-STALL") ? "stall" : "resume"], { stdio: "inherit" })
+  fixture.on("error", () => process.exit(1))
+  fixture.on("exit", code => process.exit(code ?? 1))
+  return
+}
 const runDirectory = require("node:path").dirname(process.env.SPEC_BUILD_RESULT_FILE)
 fs.writeFileSync(runDirectory + "/received", content)
 fs.writeFileSync(runDirectory + "/received-session", process.env.SPEC_BUILD_SESSION_ID ?? "")
@@ -156,6 +163,7 @@ async function startServer(execution = true) {
     cwd: path.resolve("../backend"),
     env: {
       ...process.env,
+      HOME: directory,
       SPEC_WORKSPACE: workspace,
       SPEC_PORT: url ? new URL(url).port : "0",
       SPEC_UI_DIR: process.env.SPEC_E2E_UI_DIR ?? path.resolve("dist"),
@@ -166,6 +174,9 @@ async function startServer(execution = true) {
       SPEC_SSH_KEY: undefined,
       AZURE_OPENAI_ENDPOINT: undefined,
       SPEC_AI_ENV_FILE: "/dev/null",
+      SPEC_OPENCODE_SESSION_ID: undefined,
+      OPENCODE_SESSION_ID: undefined,
+      SPEC_SETTINGS_FILE: undefined,
       AZURE_OPENAI_API_KEY: undefined,
       DEPLOYMENT_NAME: undefined,
       AZURE_OPENAI_API_VERSION: undefined,
@@ -542,6 +553,83 @@ test("runner deadline abort remains a failed Integrator after reload, not an SSH
   await expect(page.getByLabel("Runner deadline diagnostic")).toContainText("not a token-limit error")
   expect(await readFile(path.join(directory, "launches"), "utf8")).toBe(launchesBefore + "launch\nlaunch\n")
   expect(writes).toEqual([])
+})
+
+test("Output & logs keeps Integrator progress through rollover and shows the advisory finished independently", async ({ page }) => {
+  test.setTimeout(65000)
+  const name = "rollover-resume.md"
+  const launches = path.join(directory, "launches")
+  const before = await readFile(launches, "utf8").catch(() => "")
+  await page.goto(url)
+  await page.getByRole("textbox", { name: "New filename" }).fill(name)
+  await page.getByRole("button", { name: "Create file" }).click()
+  await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill("Apply one small change and verify it.")
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+  page.once("dialog", dialog => dialog.accept())
+  await page.getByRole("button", { name: "Save & run" }).click()
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeEnabled()
+  page.once("dialog", dialog => dialog.accept())
+  await approve.click()
+  const report = page.getByRole("region", { name: "Integrator report", exact: true })
+  await expect(report).toBeVisible()
+  await page.getByLabel("Feedback to build session").fill("ROLLOVER-RESUME\nVerify only the remaining requirement.")
+  const continued = page.waitForResponse(response => response.url().endsWith("/continue") && response.request().method() === "POST")
+  await page.getByRole("button", { name: "Send & continue", exact: true }).click()
+  const response = await continued
+  expect(response.ok()).toBe(true)
+  const { id } = await response.json()
+  const pane = page.getByRole("region", { name: "Output and logs pane" })
+  try {
+    await expect(pane.getByLabel("Session rollover activity")).toContainText("replacement 1 of 10", { timeout: 12000 })
+    await expect(pane.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50")
+    await expect(pane.getByRole("group", { name: "Supervisor checklist" })).toContainText("Advisory finished")
+    await expect(pane.locator(".badge")).toHaveText("Integrator / running")
+    await expect(report).toBeHidden()
+  } finally {
+    await writeFile(path.join(directory, "finish-rollover"), "")
+  }
+  await expect(report).toContainText("Verified the remaining requirement in the same Integrator run.")
+  await expect(pane.locator(".badge")).toHaveText("Integrator / completed")
+  await expect(pane.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100")
+  const lineage = await readFile(path.join(directory, "remote-project", ".spec-runs", `run-${id}`, "session-lineage.jsonl"), "utf8")
+  expect(lineage.trim().split("\n")).toHaveLength(1)
+  expect(await readFile(launches, "utf8")).toBe(before + "launch\nlaunch\nlaunch\n")
+})
+
+test("Output & logs reports a stuck Integrator without automatically starting another run", async ({ page }) => {
+  test.setTimeout(50000)
+  const name = "rollover-stall.md"
+  const launches = path.join(directory, "launches")
+  const before = await readFile(launches, "utf8").catch(() => "")
+  await page.goto(url)
+  await page.getByRole("textbox", { name: "New filename" }).fill(name)
+  await page.getByRole("button", { name: "Create file" }).click()
+  await page.getByRole("textbox", { name: `Edit ${name}`, exact: true }).fill("ROLLOVER-STALL\nVerify one pending requirement.")
+  await page.getByLabel("Implementation handoff", { exact: true }).selectOption("manual")
+  page.once("dialog", dialog => dialog.accept())
+  await page.getByRole("button", { name: "Save & run" }).click()
+  const approve = page.getByRole("button", { name: "Approve & implement", exact: true })
+  await expect(approve).toBeEnabled()
+  const approved = page.waitForResponse(response => response.url().endsWith("/approve") && response.request().method() === "POST")
+  page.once("dialog", dialog => dialog.accept())
+  await approve.click()
+  const response = await approved
+  expect(response.ok()).toBe(true)
+  const { id } = await response.json()
+  const pane = page.getByRole("region", { name: "Output and logs pane" })
+  await expect(pane.getByLabel("Runner rollover diagnostic")).toContainText("two replacements reported no further checklist progress", { timeout: 12000 })
+  await expect(pane.locator(".badge")).toHaveText("Integrator / failed (exit status: 1)")
+  await expect(page.getByRole("region", { name: "Integrator report", exact: true })).toBeHidden()
+  await expect(page.getByRole("button", { name: "Use recommended & continue", exact: true })).toBeDisabled()
+  await expect(pane.getByRole("group", { name: "Supervisor checklist" })).toContainText("Advisory finished")
+  const runDirectory = path.join(directory, "remote-project", ".spec-runs", `run-${id}`)
+  const lineage = await readFile(path.join(runDirectory, "session-lineage.jsonl"), "utf8")
+  expect(lineage.trim().split("\n")).toHaveLength(2)
+  await expect(readFile(path.join(runDirectory, "result.json"))).rejects.toMatchObject({ code: "ENOENT" })
+  await page.reload()
+  await expect(pane.getByLabel("Runner rollover diagnostic")).toBeVisible()
+  expect(await readFile(launches, "utf8")).toBe(before + "launch\nlaunch\n")
 })
 
 for (const [scenario, reason, expectedHint] of [

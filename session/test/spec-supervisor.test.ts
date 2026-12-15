@@ -92,7 +92,7 @@ function peer(
     probeEffect?: "allow" | "deny"
     probeWrongID?: boolean
     probeRejectFailure?: boolean
-    hierarchy?: readonly ("budget" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
+    hierarchy?: readonly ("budget" | "advanced-budget" | "budget-with-tool-work" | "idle-incomplete" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
     leaveParentActive?: boolean
     resumeRetiredParent?: boolean
     rejectChildPreflight?: boolean
@@ -354,9 +354,16 @@ function peer(
         }
         executionIDs.push(sessionID)
         promoted(sessionID, messageID)
-        if (pass === "budget") {
-          complete("builder", "Large tool history not carried: " + "A".repeat(9000) + "\nInspected src/index.ts.", undefined, "tool-calls")
-          running.add(sessionID) // The next model step could start until interrupted.
+        if (pass === "budget" || pass === "advanced-budget" || pass === "budget-with-tool-work" || pass === "idle-incomplete") {
+          const assistantMessageID = start("builder")
+          if (pass === "budget-with-tool-work") {
+            event(sessionID, "session.next.tool.called", { assistantMessageID, callID: "work", tool: "bash", input: { command: "bun test" } })
+            event(sessionID, "session.next.tool.success", { assistantMessageID, callID: "work" })
+          }
+          complete("builder", "Large tool history not carried: " + "A".repeat(9000) + "\nInspected src/index.ts.", assistantMessageID, "tool-calls")
+          if (pass === "advanced-budget")
+            event(sessionID, "todo.updated", { todos: todos.map((item, i) => i === 1 ? { ...item, status: "completed" } : item) })
+          if (pass !== "idle-incomplete") running.add(sessionID) // The next model step could start until interrupted.
         } else if (pass === "context" || pass === "unrelated-error") {
           const message = start("builder")
           const err = pass === "context"
@@ -572,8 +579,13 @@ describe("spec supervisor orchestration", () => {
       expect.objectContaining({ agent: agents.supervisor, model: { providerID: "azure", id: astra } }),
     )
     expect(prompt).toContain("context, not permissions")
-    expect(prompt).toContain("Further explore the workspace and approved handoff")
-    expect(prompt).toContain("end-to-end, including integration and verification")
+    if (builderSessionID) {
+      expect(prompt).toContain("Address only the latest requested feedback")
+      expect(prompt).not.toContain("implement pending snapshot requirements end-to-end")
+    } else {
+      expect(prompt).toContain("Further explore the workspace and approved handoff")
+      expect(prompt).toContain("end-to-end, including integration and verification")
+    }
     expect(server.output.some((item) => item.value === "# Todos (Integrator)\n\n")).toBe(true)
     expect(server.calls.find((call) => (call.body as { reply?: string })?.reply === "once")?.body).toEqual({ reply: "once", message: "Automatic once for executing integrator session only" })
   })
@@ -647,7 +659,7 @@ describe("spec supervisor orchestration", () => {
     expect(server.calls.filter((call) => call.route.endsWith("/interrupt"))).toHaveLength(1)
   })
 
-  test("carries invocation instructions and unchanged snapshot into both agents", async () => {
+  test("both roles get the unchanged snapshot, but only the executor gets work instructions", async () => {
     const server = peer()
     const snapshot = "# Already complete\nImplement this only.\n\n"
     const instructions = "Review prior .out evidence. Emit SPEC_BUILD_MEMORY_V1."
@@ -655,7 +667,8 @@ describe("spec supervisor orchestration", () => {
     for (const sessionID of [server.ids.builder, server.ids.supervisor]) {
       const admission = server.calls.find((call) => call.route === `/api/session/${sessionID}/prompt`)
       const prompt = (admission?.body as { prompt: { text: string } }).prompt.text
-      expect(prompt).toContain(instructions)
+      if (sessionID === server.ids.builder) expect(prompt).toContain(instructions)
+      else expect(prompt).not.toContain(instructions)
       expect(prompt).toContain(snapshot)
     }
   })
@@ -1000,6 +1013,7 @@ describe("hierarchical session rollover", () => {
         builderSessionID: "ses_ExistingSweep",
         snapshot: "Immutable feature requirements",
         feedback: "Clarify one acceptance check.",
+        instructions: "Prior-output review is required before planning:\nScan transcripts from previous runs.\n\nBuild sweep memory report:\nReport what was checked.",
         saveSession: (initial) => saveBuilderSession(sessionFile, initial),
         saveRollover: (edge) => saveSessionRollover(sessionFile, edge),
       })
@@ -1029,6 +1043,10 @@ describe("hierarchical session rollover", () => {
         expect(prompt).toContain("Clarify one acceptance check.")
         expect(prompt).toContain("Inspected src/index.ts.")
         expect(prompt).toContain("[✓] Inspect requirements")
+        expect(prompt).toContain("Resume the same executing sweep")
+        expect(prompt).toContain("Report what was checked")
+        expect(prompt).not.toContain("Scan transcripts from previous runs")
+        expect(prompt).not.toContain("Prior completed lists are history")
         expect(prompt).not.toContain("Large tool history not carried")
         expect(prompt).not.toContain("A".repeat(4097))
         if (handoff) expect(prompt).toContain(JSON.stringify(handoff))
@@ -1039,6 +1057,8 @@ describe("hierarchical session rollover", () => {
       }
       const advice = server.calls.find((call) => call.route === `/api/session/${server.ids.supervisor}/prompt`)
       expect(JSON.stringify(advice?.body)).toContain("Immutable feature requirements")
+      expect(JSON.stringify(advice?.body)).not.toContain("Build sweep memory report")
+      expect(server.output.filter(({ role, value }) => role === "tasks" && value === `# Todos (${stage === "builder" ? "Builder" : "Integrator"})\n\n`)).toHaveLength(1)
       expect(server.calls.filter((item) => item.route.endsWith("/prompt"))).toHaveLength(4)
     } finally {
       await rm(directory, { recursive: true, force: true })
@@ -1075,6 +1095,31 @@ describe("hierarchical session rollover", () => {
       .toHaveLength(1)
     expect(depth.output.some(({ role, value }) => role === "runner" && value.startsWith("Supervisor advisory outcome=")
       && !value.includes("error=Session rollover depth limit"))).toBe(true)
+  })
+
+  test("stops repeated token rollovers with no checklist progress before consuming the depth limit", async () => {
+    const server = peer({ hierarchy: ["budget", "budget", "budget", "complete"], todos })
+    await expect(server.run({
+      stage: "integrator", handoff: { version: 1, stage: "builder", report },
+      policy: { ...rolloverPolicy, sessionRollover: { maxDepth: 10, maxTotalTokens: 300 } },
+    })).rejects.toThrow("Session rollover stalled after 2 replacements")
+    expect(server.executionIDs).toHaveLength(3)
+    expect(server.output.filter(({ value }) => value.includes("error=Session rollover stalled")).map(({ value }) => value.split(" ", 1)[0])).toEqual(["Integrator"])
+  })
+
+  test.each(["advanced-budget", "budget-with-tool-work"] as const)("resets the rollover stagnation check on %s", async (progress) => {
+    const server = peer({ hierarchy: ["budget", "budget", progress, "complete"], todos })
+    const result = await server.run({
+      policy: { ...rolloverPolicy, sessionRollover: { maxDepth: 10, maxTotalTokens: 300 } },
+    })
+    expect(result.report).toBe(report)
+    expect(result.rollovers).toHaveLength(3)
+  })
+
+  test("does not publish interim tool-call text when a session goes idle without finishing", async () => {
+    const server = peer({ hierarchy: ["idle-incomplete"] })
+    await expect(server.run()).rejects.toThrow("became idle without a final report from a settled model step")
+    expect(server.executionIDs).toHaveLength(1)
   })
 
   test("counts late reported usage without publishing a retired session's text", async () => {
@@ -1308,8 +1353,8 @@ describe("dual-role task telemetry", () => {
       expect(prompt).toContain("Prior completed lists are history, not this sweep's progress")
       const supervision = server.calls.find((call) => call.route === `/api/session/${server.ids.supervisor}/prompt`)
       const supervisor = (supervision?.body as { prompt: { text: string } }).prompt.text
-      expect(supervisor).toContain("Initialize and maintain your own structured checklist with built-in todowrite")
-      expect(supervisor).toContain("code inspection")
+      expect(supervisor).toContain("Maintain your own structured checklist with built-in todowrite")
+      expect(supervisor).toContain("Do not scan retained run logs or wait for the executing actor")
       expect(supervisor).toContain("Do not edit workspace files, run commands")
       expect(server.output.filter((item) => item.role === "tasks").map((item) => item.value)).toEqual([
         "# Todos (Builder)\n\n",

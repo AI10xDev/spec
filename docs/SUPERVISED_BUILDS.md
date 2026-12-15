@@ -298,6 +298,11 @@ spec, current feedback, any approved handoff, and a bounded checkpoint (recent
 text, checklist and rejected questions), not the full transcript. The checkpoint
 does not grant approval or prove completed work. The advisory supervisor does
 not spawn successors, and rollover cannot approve or start an Integrator.
+The replacement resumes the remaining work rather than repeating the initial
+plan or scanning retained logs. A follow-up starts from the latest requested
+change, not a new implementation of the saved snapshot. **Output & logs** shows
+the replacement number and the advisory's own status; the executing checklist
+isn't cleared just because the runner changed sessions.
 Retained task workflows, including one-shot commit/publication runs, do not
 automatically roll over.
 
@@ -312,6 +317,14 @@ automatic retry.
 A fresh session hitting the context limit again without a settled step also
 stops; reduce the required input in that case. Neither manual compaction nor
 unrelated provider errors trigger rollover.
+
+If two successive token-budget replacements report no additional checklist
+completions on comparable lists, and perform no successful tool work beyond
+reading and checklist updates, the runner stops before another replacement.
+This is a heuristic for repeated review, not a correctness or completion check.
+Missing or changed-size checklists and other tool work still use the existing
+host limits. A stalled run preserves its logs and any partial changes; inspect
+those and narrow the remaining request rather than raising the depth again.
 
 Usage is counted after model steps, so in-flight work and hidden retries may
 exceed the threshold. If compaction, an overflow or interruption leaves usage

@@ -382,14 +382,14 @@ export -f fixture_engine
             "Do not implement completed requirements again",
             "only to the marked line",
             "fenced code blocks",
-            "Prior-output review is required before planning",
-            "including when continuing an existing\nsession",
-            "completed features, completed refactors, validation evidence",
-            "Briefly report this evidence review before presenting next build steps",
-            "Refresh this review",
+            "Follow-up scope:",
+            "Address only the latest feedback within the original scope",
+            "Do not scan prior run\nlogs",
+            "instead of the old transcript",
         ] {
             assert!(text.contains(rule), "missing continuation rule: {rule}");
         }
+        assert!(!text.contains("Prior-output review is required before planning"));
         assert!(text.contains(&format!(
             "Execution workspace (JSON path): {}",
             serde_json::json!(root.path())

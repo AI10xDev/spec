@@ -72,6 +72,21 @@ describe("reported build progress", () => {
     expect(renderToStaticMarkup(<RunReport output={{ ...output, report: null }} />)).toBe("")
   })
 
+  it("shows the executing rollover and advisory settlement independently", () => {
+    const rollover = '[runner ses_child] "Integrator rollover depth=1/10 parent=ses_parent reason=token-budget reportedTokens=200001/500000"\n'
+    const advised = '[runner ses_advisor] "Supervisor advisory finished; execution continues independently."\n'
+    const html = renderToStaticMarkup(<BuildProgress output={{ ...output, stage: "integrator", output: tasks + advised + rollover }} />)
+    expect(html).toContain("Integrator replacement 1 of 10 (token budget)")
+    expect(html).toContain("Advisory finished")
+    expect(html).toContain('aria-valuenow="33"')
+    expect(html).toContain("Integrator in progress.")
+    const stale = '[runner ses_advisor] "Supervisor advisory outcome=unavailable reportedTokens=0 usage=unresolved"\n'
+    expect(renderToStaticMarkup(<BuildProgress output={{ ...output, stage: "integrator", output: advised + stale }} />)).toContain("Advisory unavailable or stopped")
+    for (const log of [`\`\`\`text\n${rollover}\`\`\`\n`, rollover.trimEnd(), rollover.replace("Integrator", "Builder")]) {
+      expect(renderToStaticMarkup(<BuildProgress output={{ ...output, stage: "integrator", output: log }} />)).not.toContain("Session rollover activity")
+    }
+  })
+
   it("ignores fenced and quoted role snapshots as it does legacy examples", () => {
     const supervisor = "# Todos (Supervisor)\n[\u2713] Not an actual task\n\n"
     expect(taskChecklists(tasks + `\`\`\`text\n${supervisor}\`\`\`\n`)).toEqual({ Integrator: taskChecklist(tasks) })
