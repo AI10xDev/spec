@@ -284,6 +284,35 @@ the model's context limit. Set a numeric `maxTokens` (for example, `200000`) for
 per-session usage threshold as well. Omitting `sessionRollover` preserves the
 behavior without successors.
 
+### Continuing within the same sweep
+
+An ordinary rollover-enabled Builder or Integrator keeps working in the same
+session while useful authorized work remains. If it needs to end a turn at a
+checkpoint, it can return this exact three-line reply, without a code fence or
+surrounding prose:
+
+```text
+SPEC_SWEEP_CONTINUE_V1
+{"progress":"What changed and what was checked","next":"One concrete authorized next action"}
+END_SPEC_SWEEP_CONTINUE_V1
+```
+
+Both fields must be nonempty, single-line strings of at most 1,024 UTF-8 bytes
+(the entire reply is capped at 3,072 bytes). Only an explicit checkpoint from
+the executing actor's settled `stop` turn can request a continuation. After the
+runner confirms that the session is inactive and there are no unpromoted prompts
+or unsettled tools, it sends a short prompt to the **same** session. It does not
+replay the snapshot, start the advisory supervisor again, add a lineage edge,
+or reset accounting or the deadline. Ordinary tool steps need no checkpoint.
+The normal final report wins immediately when work is complete or only material
+blockers remain. Missing reports, unchecked todos and idle tool-call turns do
+not trigger retries. A repeated next action stops the sweep, as does a fourth
+checkpoint in a row without observed progress (more completed items on a
+comparable checklist or successful tool work beyond reads, questions and
+checklist updates). These are liveness checks, not proof of correctness.
+
+### Replacing an exhausted session
+
 The host owner can use a private copy of the existing policy selected by
 `SPEC_AGENT_POLICY` for the trial, then restore the usual selection. This
 repository's `Agent.md` is not the runtime policy. New invocations load the
@@ -295,8 +324,9 @@ context overflow/automatic compaction, the runner interrupts the executing
 session and confirms it is inactive before starting its successor. The successor
 uses the same workspace, stage, model and permissions. It gets the immutable
 spec, current feedback, any approved handoff, and a bounded checkpoint (recent
-text, checklist and rejected questions), not the full transcript. The checkpoint
-does not grant approval or prove completed work. The advisory supervisor does
+text, checklist, last explicit checkpoint and runtime blocker records), not the
+full transcript. The checkpoint does not grant approval or prove completed
+work. The advisory supervisor does
 not spawn successors, and rollover cannot approve or start an Integrator.
 The replacement resumes the remaining work rather than repeating the initial
 plan or scanning retained logs. A follow-up starts from the latest requested
@@ -304,7 +334,18 @@ change, not a new implementation of the saved snapshot. **Output & logs** shows
 the replacement number and the advisory's own status; the executing checklist
 isn't cleared just because the runner changed sessions.
 Retained task workflows, including one-shot commit/publication runs, do not
-automatically roll over.
+automatically roll over or use the same-session checkpoint protocol.
+
+Both continuation paths carry up to eight distinct whole runtime question
+records within a 4 KiB JSON-array budget. Records include the question, header,
+and all options and descriptions; invalid or over-budget records are omitted
+and flagged, not clipped. These records are evidence, not automatically known
+to be unresolved. Use answers already in the saved snapshot or latest feedback,
+apply repository conventions to routine reversible choices, and continue work
+that does not depend on material decisions. Report each remaining material
+decision once with its options and affected work. Never select a suggested
+answer on the user's behalf, repeat a live question or take a carried decision
+as authorization.
 
 The private `session-lineage.jsonl` in the run directory records each parent and
 successor; `session-id` points to the last executing session for later feedback.

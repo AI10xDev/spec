@@ -37,6 +37,16 @@ const supervisorChecklist =
   "# Todos (Supervisor)\n[\u2713] Inspect requirements\n[\u2022] Implement changes\n[ ] Verify results\n\n"
 const source = { type: "tool", messageID: "msg_permission", callID: "call_permission" }
 const rolloverPolicy = { ...policy, maxTokens: 20, sessionRollover: { maxDepth: 2, maxTotalTokens: 80 } }
+const continueText = (next: string, progress = "Inspected the current state.") =>
+  `SPEC_SWEEP_CONTINUE_V1\n${JSON.stringify({ progress, next })}\nEND_SPEC_SWEEP_CONTINUE_V1`
+type ScriptedReply = {
+  reply: string
+  finish?: string
+  unsettled?: boolean
+  questions?: unknown[]
+  didWork?: boolean
+  unpromoted?: boolean
+}
 
 // Production-shaped V2 peer: no session.status events. Execution ownership is
 // reported only through /active, separately from promoted/settled SSE events.
@@ -92,7 +102,8 @@ function peer(
     probeEffect?: "allow" | "deny"
     probeWrongID?: boolean
     probeRejectFailure?: boolean
-    hierarchy?: readonly ("budget" | "advanced-budget" | "budget-with-tool-work" | "idle-incomplete" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete")[]
+    hierarchy?: readonly ("budget" | "advanced-budget" | "budget-with-tool-work" | "idle-incomplete" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete" | ScriptedReply)[]
+    replayCheckpoints?: boolean
     leaveParentActive?: boolean
     resumeRetiredParent?: boolean
     rejectChildPreflight?: boolean
@@ -123,6 +134,8 @@ function peer(
   let catalogs = 0
   let stage = "builder"
   const executionIDs: string[] = []
+  const questionRejections = new Map<string, () => void>()
+  let replayEvents: (() => void) | undefined
   let delayedStep: { sessionID: string; message: string } | undefined
   function event(sessionID: string, type: string, data: Record<string, unknown> = {}) {
     const value = { id: `evt_${++sequence}`, type, data: { sessionID, ...data } }
@@ -287,6 +300,7 @@ function peer(
       }
       if (route.endsWith("/agent") || route.endsWith("/model")) return undefined
       if (route.endsWith("/reply") || route.endsWith("/reject")) {
+        questionRejections.get(route)?.()
         if (route.includes(ids.builder)) {
           waiting--
           finishBuilder()
@@ -303,6 +317,8 @@ function peer(
       const role = sessions.get(sessionID)
       const messageID = data!.id as string
       const prompt = (data!.prompt as { text: string }).text
+      if (options.hierarchy && role === "builder")
+        for (const parent of executionIDs) expect(running.has(parent)).toBe(false)
       running.add(sessionID)
       if (options.forbiddenTool && options.forbiddenTool.role === role) {
         event(sessionID, "session.next.tool.called", {
@@ -339,7 +355,6 @@ function peer(
         settle()
       } else if (options.hierarchy) {
         const pass = options.hierarchy[executionIDs.length] ?? "complete"
-        for (const parent of executionIDs) expect(running.has(parent)).toBe(false)
         if (options.resumeRetiredParent && executionIDs.length)
           event(executionIDs[0], "session.next.step.started")
         if (delayedStep) {
@@ -353,8 +368,40 @@ function peer(
           delayedStep = undefined
         }
         executionIDs.push(sessionID)
-        promoted(sessionID, messageID)
-        if (pass === "budget" || pass === "advanced-budget" || pass === "budget-with-tool-work" || pass === "idle-incomplete") {
+        if (typeof pass !== "object" || !pass.unpromoted) promoted(sessionID, messageID)
+        replayEvents?.()
+        if (typeof pass === "object") {
+          if (pass.unpromoted) {
+            running.delete(sessionID)
+          } else {
+            const message = start("builder")
+            if (pass.questions) {
+              const requestID = `que_script_${executionIDs.length}`
+              const callID = `question_${message}`
+              event(sessionID, "session.next.tool.called", { assistantMessageID: message, callID, tool: "question", input: {} })
+              const rejected = Promise.withResolvers<void>()
+              questionRejections.set(`/api/session/${sessionID}/question/${requestID}/reject`, rejected.resolve)
+              event(sessionID, "question.v2.asked", { id: requestID, questions: pass.questions })
+              await rejected.promise
+              event(sessionID, "session.next.tool.failed", { assistantMessageID: message, callID })
+            }
+            if (pass.didWork || pass.unsettled) {
+              event(sessionID, "session.next.tool.called", { assistantMessageID: message, callID: "work", tool: "bash", input: { command: "bun test" } })
+              if (!pass.unsettled) event(sessionID, "session.next.tool.success", { assistantMessageID: message, callID: "work" })
+            }
+            complete("builder", pass.reply, message, pass.finish)
+            if (options.replayCheckpoints) replayEvents = () => {
+              promoted(sessionID, messageID)
+              event(sessionID, "session.next.step.started", {
+                assistantMessageID: message,
+                agent: agents.builder,
+                model: { providerID: "azure", id: stage === "integrator" ? sol : astra },
+              })
+              event(sessionID, "session.next.text.ended", { assistantMessageID: message, text: "stale text" })
+              event(sessionID, "session.next.step.ended", { assistantMessageID: message, finish: "stop" })
+            }
+          }
+        } else if (pass === "budget" || pass === "advanced-budget" || pass === "budget-with-tool-work" || pass === "idle-incomplete") {
           const assistantMessageID = start("builder")
           if (pass === "budget-with-tool-work") {
             event(sessionID, "session.next.tool.called", { assistantMessageID, callID: "work", tool: "bash", input: { command: "bun test" } })
@@ -998,6 +1045,168 @@ describe("executing context diagnostics", () => {
     expect(sample?.value).toContain("peakInputTokens=unknown")
     expect(sample?.value).toContain("inputWindowTokens=40 utilization=unknown")
     expect(sample?.value).toContain("inputSamples=0 coverage=unavailable")
+  })
+})
+
+describe("same-session continuation", () => {
+  const contextPolicy = { ...rolloverPolicy, maxTokens: null, sessionRollover: { maxDepth: 2, maxTotalTokens: 200 } }
+  const promptText = (body: unknown) => (body as { prompt: { text: string } }).prompt.text
+
+  test.each(["builder", "integrator"] as const)("continues twice in one %s session before context rollover", async (stage) => {
+    const first = continueText("Check fixture coverage")
+    const second = continueText("Run focused tests", "Verified the fixture covers both roles.")
+    const server = peer({ hierarchy: [{ reply: first }, { reply: second }, "context", "complete"], replayCheckpoints: true, splitText: true, usage: "duplicate" })
+    const handoff = stage === "integrator" ? { version: 1, stage: "builder", report: "Approved handoff" } as const : undefined
+    const edges: unknown[] = []
+    const result = await server.run({
+      stage, handoff, policy: contextPolicy, snapshot: "Immutable spec", feedback: "Latest feedback",
+      async saveRollover(edge) {
+        expect(server.executionIDs).toHaveLength(3)
+        edges.push(edge)
+      },
+    })
+    const [parent, , , successor] = server.executionIDs
+    expect(server.executionIDs).toEqual([parent!, parent!, parent!, successor!])
+    expect(successor).not.toBe(parent)
+    expect(result).toMatchObject({ stage, report, builderSessionID: successor, builderTokens: 70, usage: "unresolved" })
+    expect(edges).toEqual([{ parentSessionID: parent, sessionID: successor, depth: 1, reason: "context-limit", parentReportedTokens: 49 }])
+    expect(result.rollovers).toEqual(edges)
+    const parentPrompts = server.calls.filter(({ route }) => route === `/api/session/${parent}/prompt`)
+    expect(parentPrompts).toHaveLength(3)
+    expect(promptText(parentPrompts[0].body)).toContain("SPEC_SWEEP_CONTINUE_V1")
+    for (const { body } of parentPrompts.slice(1)) {
+      expect(promptText(body)).toContain("Continue this same sweep")
+      expect(promptText(body)).not.toMatch(/Immutable spec|Latest feedback|Approved handoff/)
+    }
+    const child = server.calls.findIndex(({ route }) => route === `/api/session/${successor}/prompt`)
+    const interrupt = server.calls.findIndex(({ route }) => route === `/api/session/${parent}/interrupt`)
+    expect(interrupt).toBeGreaterThan(server.calls.indexOf(parentPrompts[2]))
+    expect(server.calls.slice(interrupt + 1, child).some(({ route }) => route === "/api/session/active")).toBe(true)
+    const successorPrompt = promptText(server.calls[child].body)
+    expect(successorPrompt).toContain("Immutable spec")
+    expect(successorPrompt).toContain("Latest feedback")
+    expect(successorPrompt).toContain('"lastCheckpoint":{"progress":"Verified the fixture covers both roles.","next":"Run focused tests"}')
+    if (handoff) expect(successorPrompt).toContain(JSON.stringify(handoff))
+    expect(server.calls.filter(({ route }) => route === `/api/session/${server.ids.supervisor}/prompt`)).toHaveLength(1)
+    expect(server.output.filter(({ role }) => role === "builder").map(({ value }) => value)).toEqual([first, second, report])
+  })
+
+  test("carries intact, deduplicated blocker records across turns and replacements and finalizes the blocked report", async () => {
+    const question = {
+      question: "Which format should the optional export use?", header: "Export format",
+      options: [{ label: "CSV (Recommended)", description: "Broad support" }, { label: "JSON", description: "Nested data" }], multiple: false, custom: false,
+    }
+    const oversized = { ...question, question: "🧪".repeat(1500), header: "Omit this whole record" }
+    const another = { ...question, question: "Use local tests?", header: "Testing" }
+    const blockedReport = `Verified the independent parser tests. Export serialization needs a decision: ${question.question} Options: CSV (Recommended) — Broad support; JSON — Nested data. No option selected.`
+    const server = peer({ hierarchy: [
+      { reply: continueText("Run parser tests"), questions: [oversized, question, { question: "Missing options" }] },
+      "context",
+      { reply: continueText("Verify parser output"), questions: [question, another], didWork: true },
+      "context",
+      { reply: blockedReport, didWork: true },
+    ] })
+    const result = await server.run({ policy: contextPolicy, feedback: "Use local tests; export remains undecided." })
+    expect(result.report).toBe(blockedReport)
+    expect(result.report.split(question.question)).toHaveLength(2)
+    expect(result.rollovers).toHaveLength(2)
+    const prompts = server.calls.filter(({ route }) => route.endsWith("/prompt") && !route.includes(result.supervisorSessionID)).map(({ body }) => promptText(body))
+    expect(prompts).toHaveLength(5)
+    for (const [i, prompt] of prompts.slice(1).entries()) {
+      const evidence = JSON.parse(prompt.split(i % 2 ? "Rollover checkpoint: " : "Runtime blocker evidence (omitted=true means some records were not carried): ")[1])
+      expect(evidence.blockers ?? evidence).toEqual({ records: i < 2 ? [question] : [question, another], omitted: true })
+      expect(prompt).not.toContain(oversized.header)
+      expect(prompt).not.toContain("Missing options")
+      expect(prompt).toContain("continue independent authorized work")
+      expect(prompt).toContain("Do not open or repeat live questions")
+    }
+    expect(server.calls.filter(({ route }) => route.includes("/question/")).map(({ route, body }) => [route.split("/").at(-1), body])).toEqual([["reject", {}], ["reject", {}]])
+  })
+
+  test("does not accept a duplicate next action or run indefinitely on differently worded reports without progress", async () => {
+    const repeated = peer({ hierarchy: [
+      { reply: continueText("Run local tests") }, { reply: continueText("RUN  LOCAL TESTS", "A different claim of progress") }, "complete",
+    ] })
+    await expect(repeated.run({ policy: contextPolicy })).rejects.toThrow("Repeated same-session continuation checkpoint")
+    expect(repeated.executionIDs).toHaveLength(2)
+    const turns = Array.from({ length: 5 }, (_, i) => ({ reply: continueText(`Action ${i}`) }))
+    const stagnant = peer({ hierarchy: turns })
+    await expect(stagnant.run({ policy: contextPolicy })).rejects.toThrow("stalled after 3 checkpoints without observed progress")
+    expect(stagnant.executionIDs).toHaveLength(4)
+    const advancing = peer({ hierarchy: [...turns.slice(0, 3), { ...turns[3], didWork: true }, turns[4], "complete"] })
+    expect((await advancing.run({ policy: contextPolicy })).report).toBe(report)
+    expect(new Set(advancing.executionIDs).size).toBe(1)
+  })
+
+  test("does not accept a stale next action from a replacement", async () => {
+    const reply = continueText("Verify local checks")
+    const server = peer({ hierarchy: [{ reply }, "context", { reply }, "complete"], replayCheckpoints: true })
+    await expect(server.run({ policy: contextPolicy })).rejects.toThrow("Repeated same-session continuation checkpoint")
+    expect(server.executionIDs).toHaveLength(3)
+    expect(new Set(server.executionIDs).size).toBe(2)
+  })
+
+  test("limits blocker count without clipping the records it carries", async () => {
+    const questions = Array.from({ length: 9 }, (_, index) => ({ question: `Decision ${index + 1}?`, header: "Scope", options: [] }))
+    const server = peer({ hierarchy: [{ reply: continueText("Run independent tests"), questions }, "complete"] })
+    await server.run({ policy: contextPolicy })
+    const lastPrompt = server.calls.filter(({ route }) => route === `/api/session/${server.ids.builder}/prompt`).at(-1)
+    const json = promptText(lastPrompt?.body).split("\n").at(-1)!.split(": ", 2)[1]
+    expect(JSON.parse(json)).toEqual({ records: questions.slice(0, 8), omitted: true })
+  })
+
+  test.each([
+    [{ reply: continueText("Work"), finish: "tool-calls" }, "became idle without a final report"],
+    [{ reply: continueText("Work"), unsettled: true }, "became idle without a final report"],
+    [{ reply: 'SPEC_SWEEP_CONTINUE_V1\n{"progress":"a","next":"n","next":"duplicate"}\nEND_SPEC_SWEEP_CONTINUE_V1' }, "Invalid same-session continuation checkpoint"],
+    [{ reply: continueText("🧪".repeat(257)) }, "Invalid same-session continuation checkpoint"],
+  ] as const)("does not continue from incomplete or invalid work: %s", async (turn, error) => {
+    const server = peer({ hierarchy: [turn, "complete"] })
+    await expect(server.run({ policy: contextPolicy })).rejects.toThrow(error)
+    expect(server.executionIDs).toHaveLength(1)
+  })
+
+  test("stale events do not promote the new turn or reset the original deadline", async () => {
+    const server = peer({ hierarchy: [{ reply: continueText("Work") }, { reply: report, unpromoted: true }, "complete"], replayCheckpoints: true })
+    await expect(server.run({ policy: { ...contextPolicy, runTimeoutMs: 250 } })).rejects.toThrow("Run deadline exceeded")
+    expect(server.executionIDs).toHaveLength(2)
+    expect(server.output.some(({ value }) => value.includes("stale text"))).toBe(false)
+  })
+
+  test("waits for inactivity before continuing and honors cancellation", async () => {
+    const controller = new AbortController()
+    const server = peer({ hierarchy: [{ reply: continueText("Work") }, "complete"], holdActive: true })
+    const work = server.run({ policy: contextPolicy, signal: controller.signal })
+    await server.polledActive
+    expect(server.executionIDs).toHaveLength(1)
+    controller.abort()
+    await expect(work).rejects.toThrow(/cancelled|aborted/)
+    expect(server.executionIDs).toHaveLength(1)
+    expect(server.calls.some(({ route }) => route === `/api/session/${server.ids.builder}/interrupt`)).toBe(true)
+  })
+
+  test("keeps numeric per-session and cumulative caps binding", async () => {
+    const turns = [{ reply: continueText("First") }, { reply: continueText("Second") }, "complete"] as const
+    const numeric = peer({ hierarchy: turns })
+    const result = await numeric.run({ policy: { ...contextPolicy, maxTokens: 42 } })
+    expect(numeric.executionIDs[0]).toBe(numeric.executionIDs[1])
+    expect(numeric.executionIDs[2]).not.toBe(numeric.executionIDs[1])
+    expect(result.rollovers).toEqual([expect.objectContaining({ reason: "token-budget", parentReportedTokens: 42 })])
+    const cumulative = peer({ hierarchy: turns })
+    await expect(cumulative.run({ policy: { ...contextPolicy, sessionRollover: { maxDepth: 2, maxTotalTokens: 42 } } })).rejects.toThrow("Run-wide reported token budget reached: 42/42")
+    expect(cumulative.executionIDs).toHaveLength(2)
+  })
+
+  test("finalizes immediately and does not advertise continuation in retained or disabled runs", async () => {
+    const final = `${report}\n\nThe text above is final; protocol examples are not requests.\n\`\`\`\n${continueText("Example")}\n\`\`\``
+    for (const options of [{}, { retainedTask: true }, { disableRollover: true }]) {
+      const server = peer({ hierarchy: [{ reply: final }, "complete"], malformed: continueText("Advisory only") })
+      const result = await server.run({ policy: contextPolicy, ...options })
+      expect(result).toMatchObject({ report: final, rollovers: [] })
+      expect(server.executionIDs).toHaveLength(1)
+      const initial = server.calls.find(({ route }) => route === `/api/session/${result.builderSessionID}/prompt`)
+      expect(promptText(initial?.body).includes("SPEC_SWEEP_CONTINUE_V1")).toBe(!Object.keys(options).length)
+    }
   })
 })
 
