@@ -19,6 +19,7 @@ HELPER = Path(__file__).with_name("remote-chat.py")
 SPEC = importlib.util.spec_from_file_location("remote_chat_helper", HELPER)
 chat = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(chat)
+LEGACY_IDENTITY = {"version": 1, "provider": "azure", "model": "gpt-6-astra", "available": True}
 
 
 def request():
@@ -84,7 +85,10 @@ class RemoteChatTest(unittest.TestCase):
 
     def v2(self, body=None, model=None, **extra):
         return {"providers": {"azure": {"request": {"body": body or {}},
-                "models": {chat.MODEL: model or {}}, **extra}}}
+                "models": {chat.LEGACY_MODEL: model or {}}, **extra}}}
+
+    def route(self):
+        return chat.configuration()[1]
 
     def credential(self, value, created=100, integration="azure", path=None, active=0):
         path = path or self.data / "opencode/opencode.db"
@@ -113,7 +117,7 @@ class RemoteChatTest(unittest.TestCase):
                 mock.patch.object(urllib.request, "build_opener", side_effect=AssertionError("no HTTP")):
             code, stdout, stderr = self.run_main()
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(stdout), chat.IDENTITY)
+        self.assertEqual(json.loads(stdout), LEGACY_IDENTITY)
         self.assertEqual(stderr, "")
         self.assertNotIn("private", stdout)
 
@@ -122,7 +126,7 @@ class RemoteChatTest(unittest.TestCase):
                                  cwd=self.workspace, env=dict(os.environ), input=b"",
                                  capture_output=True, timeout=8)
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertEqual(json.loads(process.stdout), chat.IDENTITY)
+        self.assertEqual(json.loads(process.stdout), LEGACY_IDENTITY)
         self.assertEqual(process.stderr, b"")
 
     def test_engine_explicit_single_string_wins_over_unknown_runner(self):
@@ -164,7 +168,7 @@ class RemoteChatTest(unittest.TestCase):
                              {"api": {"id": "astra-deployment"}, "request": {"body": {"apiKey": "private-model"}}}),
                     "model": "azure/gpt-6-sol",
                     "agents": {"build": {"model": "other/not-used"}}})
-        self.assertEqual(chat.configuration(), (
+        self.assertEqual(self.route(), (
             "https://provider.openai.azure.com/openai/v1/responses?api-version=v1",
             "private-model", "astra-deployment"))
 
@@ -178,13 +182,13 @@ class RemoteChatTest(unittest.TestCase):
         self.write(self.v2(model={"api": {**model_api, "settings": {"apiVersion": "model-new"}}},
                            api={"type": "aisdk", "package": "@ai-sdk/azure", "settings": {}}),
                    self.workspace / "opencode.json")
-        url, key, alias = chat.configuration()
+        url, key, alias = self.route()
         self.assertEqual(url, "https://environment-resource.openai.azure.com/openai/v1/responses?api-version=model-new")
         self.assertEqual((key, alias), ("private-env-key", "alias"))
         # An id-only model overlay preserves the previous model API settings.
         self.write(self.v2(model={"api": {"id": "later-alias"}}), self.workspace / ".opencode/opencode.json")
-        self.assertEqual(chat.configuration()[2], "later-alias")
-        self.assertIn("api-version=model-new", chat.configuration()[0])
+        self.assertEqual(self.route()[2], "later-alias")
+        self.assertIn("api-version=model-new", self.route()[0])
 
     def test_current_nested_settings_example_and_metadata_override(self):
         del os.environ["AZURE_RESOURCE_NAME"]
@@ -195,16 +199,16 @@ class RemoteChatTest(unittest.TestCase):
             "request": {"headers": {}, "body": {}},
             "models": {"gpt-6-astra": {"api": {"id": "configured-astra-id"},
                                          "request": {"headers": {}, "body": {}}}}}}})
-        self.assertEqual(chat.configuration(), (
+        self.assertEqual(self.route(), (
             "https://settings-resource.openai.azure.com/openai/v1/responses?api-version=settings-version",
             "private-env-key", "configured-astra-id"))
         # AzurePlugin injects env resourceName before config, in request.body,
         # which has precedence over api.settings (not a fallback to settings).
         os.environ["AZURE_RESOURCE_NAME"] = "environment-resource"
-        self.assertIn("environment-resource.openai", chat.configuration()[0])
+        self.assertIn("environment-resource.openai", self.route()[0])
         self.credential({"type": "key", "key": "private-db",
                          "metadata": {"resourceName": "metadata-resource", "apiVersion": "metadata-version"}})
-        self.assertEqual(chat.configuration(), (
+        self.assertEqual(self.route(), (
             "https://metadata-resource.openai.azure.com/openai/v1/responses?api-version=metadata-version",
             "private-db", "configured-astra-id"))
 
@@ -259,7 +263,7 @@ class RemoteChatTest(unittest.TestCase):
             {"variants": [{"id": "unused", "headers": {"header": False}}]},
         ]
         for invalid_model in invalid:
-            for provider_id, model_id in (("azure", chat.MODEL), ("azure", "unused"), ("other", "unused")):
+            for provider_id, model_id in (("azure", chat.LEGACY_MODEL), ("azure", "unused"), ("other", "unused")):
                 with self.subTest(provider=provider_id, model=model_id, invalid=invalid_model):
                     config = self.v2({"baseURL": "https://must-not-use.openai.azure.com/openai"})
                     config["providers"].setdefault(provider_id, {}).setdefault("models", {})[model_id] = invalid_model
@@ -307,7 +311,7 @@ class RemoteChatTest(unittest.TestCase):
         }
         self.write(config)
         chat.validate_document(config)
-        self.assertIn("validated.openai.azure.com", chat.configuration()[0])
+        self.assertIn("validated.openai.azure.com", self.route()[0])
         self.assertEqual(self.run_main()[0], 0)
 
     def test_whole_v1_document_validates_unrelated_provider_and_model_metadata(self):
@@ -368,41 +372,41 @@ class RemoteChatTest(unittest.TestCase):
                   "plugin": [], "experimental": {"policies": [], "batch_tool": False}, "unknown_extension": 123}
         self.write(config)
         chat.validate_document(config)
-        self.assertIn("validated-legacy.openai.azure.com", chat.configuration()[0])
+        self.assertIn("validated-legacy.openai.azure.com", self.route()[0])
         self.assertEqual(self.run_main()[0], 0)
 
     def test_request_base_url_normalizes_at_each_update_metadata_does_not(self):
         self.write(self.v2({"baseURL": "https://discarded.openai.azure.com/openai"}))
         self.write(self.v2(api={"type": "aisdk", "package": "@ai-sdk/azure"}), self.workspace / "opencode.json")
-        self.assertIn("environment-resource.openai", chat.configuration()[0])
+        self.assertIn("environment-resource.openai", self.route()[0])
         self.write(self.v2({"baseURL": "https://normalized.openai.azure.com/openai"},
                            api={"type": "aisdk", "package": "@ai-sdk/azure",
                                 "url": "https://overridden.openai.azure.com/openai"}), self.workspace / "opencode.json")
         self.credential({"type": "key", "key": "private-db",
                          "metadata": {"baseURL": "https://metadata.openai.azure.com/openai"}})
-        self.assertIn("normalized.openai", chat.configuration()[0])
+        self.assertIn("normalized.openai", self.route()[0])
 
     def test_v1_raw_options_and_azure_lowerer_match_current_migration(self):
         self.write({"provider": {"azure": {"options": {"resourceName": "raw", "apiKey": "private-raw"},
                     "api": "https://ignored-without-npm.openai.azure.com/openai",
-                    "models": {chat.MODEL: {"id": "api-alias"}}}}})
-        self.assertIn("raw.openai", chat.configuration()[0])
-        self.assertEqual(chat.configuration()[1:], ("private-env-key", "api-alias"))
+                    "models": {chat.LEGACY_MODEL: {"id": "api-alias"}}}}})
+        self.assertIn("raw.openai", self.route()[0])
+        self.assertEqual(self.route()[1:], ("private-env-key", "api-alias"))
         del os.environ["AZURE_API_KEY"]
-        self.assertEqual(chat.configuration()[1], "private-raw")
+        self.assertEqual(self.route()[1], "private-raw")
         self.write({"provider": {"azure": {"npm": "@ai-sdk/azure",
                     "options": {"apiKey": "private-generated-header", "resourceName": "settings-resource",
                                 "body": {"resourceName": "body-resource"},
                                 "baseURL": "https://options.openai.azure.com/openai"},
                     "api": "https://explicit.openai.azure.com/openai",
-                    "models": {chat.MODEL: {"id": "api-alias"}}}}})
+                    "models": {chat.LEGACY_MODEL: {"id": "api-alias"}}}}})
         # A header-only key does not make the Azure catalog provider available.
         self.assert_unavailable(self.run_main())
         os.environ["AZURE_API_KEY"] = "private-env-key"
-        self.assertIn("explicit.openai", chat.configuration()[0])
-        self.assertEqual(chat.configuration()[1:], ("private-env-key", "api-alias"))
+        self.assertIn("explicit.openai", self.route()[0])
+        self.assertEqual(self.route()[1:], ("private-env-key", "api-alias"))
         self.write({"provider": {"azure": {"npm": "@ai-sdk/azure", "models": {
-            chat.MODEL: {"options": {"apiKey": "snake-cased-unsupported"}}}}}})
+            chat.LEGACY_MODEL: {"options": {"apiKey": "snake-cased-unsupported"}}}}}})
         self.assert_unavailable(self.run_main())
 
     def test_db_then_environment_then_request_key_precedence_no_legacy_auth(self):
@@ -410,16 +414,16 @@ class RemoteChatTest(unittest.TestCase):
                            {"api": {"id": "alias"}, "request": {"body": {"apiKey": "private-model"}}}))
         self.write("invalid-private-auth", self.data / "opencode/auth.json")
         os.environ["OPENCODE_AUTH_CONTENT"] = "invalid-private-inline-auth"
-        self.assertEqual(chat.configuration()[1], "private-env-key")
+        self.assertEqual(self.route()[1], "private-env-key")
         del os.environ["AZURE_API_KEY"]
-        self.assertEqual(chat.configuration()[1], "private-model")
+        self.assertEqual(self.route()[1], "private-model")
         self.credential({"type": "key", "key": "private-old"}, created=1, active=1)
         path = self.credential({"type": "key", "key": "private-new",
                                 "metadata": {"resourceName": "db-resource", "apiVersion": "db-version",
                                              "apiKey": "private-metadata-not-active-key"}}, created=2, active=0)
         self.credential({"type": "oauth", "access": "unrelated-private"}, integration="other", created=3)
         before = path.read_bytes()
-        self.assertEqual(chat.configuration(), (
+        self.assertEqual(self.route(), (
             "https://db-resource.openai.azure.com/openai/v1/responses?api-version=db-version", "private-new", "alias"))
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["auth.json", "opencode.db"])
@@ -427,20 +431,20 @@ class RemoteChatTest(unittest.TestCase):
     def test_environment_method_order_and_catalog_availability(self):
         os.environ.update(FIRST_KEY="private-first", SECOND_KEY="private-second")
         self.write(self.v2(env=["MISSING", "SECOND_KEY", "FIRST_KEY"]))
-        self.assertEqual(chat.configuration()[1], "private-second")
+        self.assertEqual(self.route()[1], "private-second")
         self.write(self.v2(env=[], api={"type": "aisdk", "package": "@ai-sdk/azure",
                                       "settings": {"apiKey": "private-settings"}}))
         self.assert_unavailable(self.run_main())
         self.write(self.v2({"apiKey": "private-provider"},
                            {"api": {"type": "aisdk", "package": "@ai-sdk/azure", "settings": {"apiKey": "private-settings"}},
                             "request": {"body": {"apiKey": None}}}, env=[]))
-        self.assertEqual(chat.configuration()[1], "private-settings")
+        self.assertEqual(self.route()[1], "private-settings")
 
     def test_db_missing_memory_override_and_unsupported_existing_schema(self):
         os.environ["OPENCODE_DB"] = "relative.db"
         expected = self.data / "opencode/relative.db"
         self.assertEqual(chat.database_path(), expected)
-        self.assertEqual(chat.configuration()[1], "private-env-key")
+        self.assertEqual(self.route()[1], "private-env-key")
         self.assertFalse(expected.exists())
         with sqlite3.connect(expected) as db:
             db.execute("CREATE TABLE session (secret TEXT)")
@@ -450,7 +454,7 @@ class RemoteChatTest(unittest.TestCase):
         self.assertEqual(before, expected.read_bytes())
         os.environ["OPENCODE_DB"] = ":memory:"
         self.assertIsNone(chat.database_path())
-        self.assertEqual(chat.configuration()[1], "private-env-key")
+        self.assertEqual(self.route()[1], "private-env-key")
 
     def test_db_rejects_active_oauth_ties_oversize_and_bad_metadata(self):
         for index, value in enumerate(({"type": "oauth", "access": "private-oauth"},
@@ -477,7 +481,7 @@ class RemoteChatTest(unittest.TestCase):
         writer.execute("UPDATE credential SET value = ?", (json.dumps({"type": "key", "key": "private-wal"}),))
         writer.commit()
         self.assertTrue(Path(str(path) + "-wal").exists())
-        self.assertEqual(chat.configuration()[1], "private-wal")
+        self.assertEqual(self.route()[1], "private-wal")
         writer.execute("DROP TABLE credential")
         writer.execute("CREATE VIEW credential AS SELECT secret AS value, 1 AS time_created, 'azure' AS integration_id FROM session")
         writer.commit()
@@ -488,7 +492,7 @@ class RemoteChatTest(unittest.TestCase):
         expected = self.root / "channel.db"
         self.binary.write_text("#!/bin/sh\n[ \"$1 $2\" = 'db path' ] || exit 99\nprintf '%s\\n' " + repr(str(expected)) + "\nprintf 'private-diagnostic' >&2\n")
         self.assertEqual(chat.database_path(), expected)
-        self.assertEqual(self.run_main(), (0, json.dumps(chat.IDENTITY, separators=(",", ":")), ""))
+        self.assertEqual(self.run_main(), (0, json.dumps(LEGACY_IDENTITY, separators=(",", ":")), ""))
         self.assertFalse(expected.exists())
         for script in ("exit 1", "printf 'relative/path\\n'", "printf '/absolute\\n/extra\\n'", ":\n"):
             self.binary.write_text("#!/bin/sh\n" + script + "\n")
@@ -500,7 +504,7 @@ class RemoteChatTest(unittest.TestCase):
             self.assertEqual(chat.database_path(), self.data / "opencode/opencode.db")
         os.environ["OPENCODE_DB"] = str(self.root / "explicit-channel.db")
         self.assertEqual(chat.database_path(), self.root / "explicit-channel.db")
-        self.assertEqual(chat.configuration()[1], "private-env-key")
+        self.assertEqual(self.route()[1], "private-env-key")
 
     def test_global_project_and_dot_directory_precedence(self):
         del os.environ["AZURE_API_KEY"]
@@ -518,7 +522,7 @@ class RemoteChatTest(unittest.TestCase):
         self.write(self.v2({"apiVersion": "child-dot-json"}), child / ".opencode/opencode.json")
         self.write(self.v2({"apiVersion": "child-dot-jsonc"}), child / ".opencode/opencode.jsonc")
         self.write("invalid-outside-repository", self.root / "opencode.json")
-        url, key, _ = chat.configuration()
+        url, key, _ = self.route()
         self.assertEqual(url, "https://workspace.openai.azure.com/openai/v1/responses?api-version=child-dot-jsonc")
         self.assertEqual(key, "private-model-key")
 
@@ -528,14 +532,14 @@ class RemoteChatTest(unittest.TestCase):
         self.write("invalid-global")
         os.environ.update(OPENCODE_CONFIG_DIR=str(alternate), OPENCODE_CONFIG_CONTENT="invalid-private",
                           OPENCODE_PERMISSION="invalid-private", OPENCODE_CONFIG="/not-read")
-        self.assertIn("alternate.openai", chat.configuration()[0])
+        self.assertIn("alternate.openai", self.route()[0])
         del os.environ["OPENCODE_CONFIG_DIR"]
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "xdg")
         self.write(self.v2({"resourceName": "xdg"}), self.root / "xdg/opencode/opencode.json")
         os.environ["XDG_DATA_HOME"] = str(self.root / "data")
         self.credential({"type": "key", "key": "private-xdg"}, path=self.root / "data/opencode/opencode.db")
-        self.assertIn("xdg.openai", chat.configuration()[0])
-        self.assertEqual(chat.configuration()[1], "private-xdg")
+        self.assertIn("xdg.openai", self.route()[0])
+        self.assertEqual(self.route()[1], "private-xdg")
 
     def test_raw_jsonc_never_substitutes_or_reads_referenced_files(self):
         self.write('''// {file:missing-ignored}
@@ -544,7 +548,7 @@ class RemoteChatTest(unittest.TestCase):
           "baseURL": "https://literal.openai.azure.com/openai",},},
           "models": {"gpt-6-astra": {"api": {"id": "literal-alias",},},},},},}
         ''')
-        self.assertEqual(chat.configuration(), (
+        self.assertEqual(self.route(), (
             "https://literal.openai.azure.com/openai/v1/responses?api-version=v1", "private-env-key", "literal-alias"))
         self.write('{"test":"quotes \\\" // /* ,} stay", "missing":"{env:MISSING}"}')
         value = chat.Files().config(self.global_dir / "opencode.json")
@@ -596,7 +600,7 @@ class RemoteChatTest(unittest.TestCase):
     def test_resource_and_base_urls_are_strict_https_sdk_bases(self):
         for base in ("https://custom.openai.azure.com/openai", "https://custom.openai.azure.com/openai/"):
             self.write(self.v2({"baseURL": base, "apiVersion": "2026-01-01"}))
-            self.assertEqual(chat.configuration()[0],
+            self.assertEqual(self.route()[0],
                              "https://custom.openai.azure.com/openai/v1/responses?api-version=2026-01-01")
         for base in ("http://custom.openai.azure.com/openai", "https://gateway.example/openai",
                      "https://custom.openai.azure.com.evil/openai", "https://u:p@custom.openai.azure.com/openai",
@@ -639,7 +643,7 @@ class RemoteChatTest(unittest.TestCase):
             "import importlib.util,pathlib,sys,time\n"
             f"s=importlib.util.spec_from_file_location('helper', {str(HELPER)!r})\n"
             "m=importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
-            "m.configuration=lambda: ('https://fixture.openai.azure.com/openai/v1/responses','key','model')\n"
+            "m.configuration=lambda: ('gpt-6-astra', ('https://fixture.openai.azure.com/openai/v1/responses','key','model'))\n"
             "def answer(*args):\n"
             f" pathlib.Path({str(started)!r}).touch()\n"
             " time.sleep(60)\n"
@@ -673,14 +677,14 @@ class RemoteChatTest(unittest.TestCase):
 
     def test_answer_wire_contract_no_tools_alias_and_trimmed_text(self):
         self.write(self.v2({"resourceName": "request-resource"}, {"api": {"id": "deployed-astra"}}))
-        config = chat.configuration()
+        config = self.route()
         reply = Reply(response(" \nFirst\nSecond \n"), config[0])
         opener = mock.Mock()
         opener.open.return_value = reply
         with mock.patch.object(urllib.request, "build_opener", return_value=opener) as build:
             code, stdout, stderr = self.run_main("answer", json.dumps(request()).encode())
         self.assertEqual((code, stderr), (0, ""))
-        self.assertEqual(json.loads(stdout), {**chat.IDENTITY, "answer": "First\nSecond"})
+        self.assertEqual(json.loads(stdout), {**LEGACY_IDENTITY, "answer": "First\nSecond"})
         http = opener.open.call_args.args[0]
         self.assertEqual(opener.open.call_args.kwargs, {"timeout": 45})
         self.assertEqual(http.full_url, config[0])
@@ -693,6 +697,54 @@ class RemoteChatTest(unittest.TestCase):
         self.assertIsInstance(build.call_args.args[0], urllib.request.ProxyHandler)
         self.assertEqual(build.call_args.args[0].proxies, {})
         self.assertIsInstance(build.call_args.args[1], chat.NoRedirect)
+
+    def assert_answer_route(self, model, deployment):
+        opener = mock.Mock()
+        opener.open.return_value = Reply(response(),
+            "https://environment-resource.openai.azure.com/openai/v1/responses?api-version=v1")
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener) as transport:
+            probe_code, probe_stdout, probe_stderr = self.run_main()
+            transport.assert_not_called()
+            code, stdout, stderr = self.run_main("answer", json.dumps(request()).encode())
+        self.assertEqual((code, stderr), (0, ""))
+        opener.open.assert_called_once()
+        self.assertEqual(json.loads(opener.open.call_args.args[0].data)["model"], deployment)
+        identity = {"version": 1, "provider": "azure", "model": model, "available": True}
+        self.assertEqual(json.loads(stdout), {**identity, "answer": "Answer"})
+        self.assertEqual((probe_code, probe_stderr), (0, ""))
+        self.assertEqual(json.loads(probe_stdout), identity)
+
+    def test_answer_routes_to_current_astra_deployment(self):
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6.2-astra": {"api": {"id": "current-deployment"}}}}}})
+        self.assert_answer_route("gpt-6.2-astra", "current-deployment")
+
+    def test_answer_routes_to_legacy_astra_deployment(self):
+        self.write({"provider": {"azure": {"models": {
+            "gpt-6-astra": {"id": "legacy-deployment"}}}}})
+        self.assert_answer_route("gpt-6-astra", "legacy-deployment")
+
+    def test_answer_prefers_workspace_model_then_current_model_within_a_layer(self):
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6.2-astra": {"api": {"id": "global-current"}},
+            "gpt-6-astra": {"api": {"id": "global-legacy"}}}}}})
+        self.assert_answer_route("gpt-6.2-astra", "global-current")
+        workspace_config = self.workspace / ".opencode/opencode.json"
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6-astra": {"api": {"id": "workspace-legacy"}}}}}}, workspace_config)
+        self.assert_answer_route("gpt-6-astra", "workspace-legacy")
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6.2-astra": {"api": {"id": "workspace-current"}}}}}}, workspace_config)
+        self.assert_answer_route("gpt-6.2-astra", "workspace-current")
+
+    def test_disabled_current_model_does_not_fall_back_to_legacy(self):
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6.2-astra": {"disabled": True},
+            "gpt-6-astra": {"api": {"id": "legacy-deployment"}}}}}})
+        with mock.patch.object(urllib.request, "build_opener") as transport:
+            self.assert_unavailable(self.run_main())
+            self.assert_unavailable(self.run_main("answer", json.dumps(request()).encode()))
+            transport.assert_not_called()
 
     def test_no_redirect_for_all_standard_redirect_statuses(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), chat.NoRedirect())
@@ -718,7 +770,7 @@ class RemoteChatTest(unittest.TestCase):
             body = response()
             body["output"][1].update(change)
             invalid.append(body)
-        config = chat.configuration()
+        config = self.route()
         for body in invalid:
             with self.subTest(body=repr(body)[:100]):
                 opener = mock.Mock()
@@ -729,7 +781,7 @@ class RemoteChatTest(unittest.TestCase):
             self.assert_unavailable(self.run_main("answer", json.dumps(request()).encode()))
 
     def test_response_headers_status_and_utf8_answer_bounds(self):
-        config = chat.configuration()
+        config = self.route()
         for text, valid in (("x" * chat.ANSWER_LIMIT, True), ("x" * (chat.ANSWER_LIMIT + 1), False),
                             ("\u00e9" * (chat.ANSWER_LIMIT // 2), True),
                             ("\u00e9" * (chat.ANSWER_LIMIT // 2 + 1), False)):

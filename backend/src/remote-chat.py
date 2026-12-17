@@ -32,9 +32,9 @@ LIMIT = 1024 * 1024
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 64 * 1024
 ANSWER_LIMIT = 16 * 1024
-MODEL = "gpt-6-astra"
+LEGACY_MODEL = "gpt-6-astra"
+CURRENT_MODEL = "gpt-6.2-astra"
 ERROR = "Remote chat provider unavailable"
-IDENTITY = {"version": 1, "provider": "azure", "model": MODEL, "available": True}
 V1_KEYS = set("logLevel server command reference snapshot plugin autoshare "
               "disabled_providers enabled_providers small_model mode agent provider "
               "permission tools attachment layout".split())
@@ -393,7 +393,11 @@ def azure_document(config):
     legacy = bool(V1_KEYS.intersection(config))
     require(not (legacy and "providers" in config))
     provider = object_value(object_value(config.get("provider" if legacy else "providers", {})).get("azure", {}))
-    model = object_value(object_value(provider.get("models", {})).get(MODEL, {}))
+    return provider, legacy
+
+
+def azure_route(provider, legacy, model_id):
+    model = object_value(object_value(provider.get("models", {})).get(model_id, {}))
     if not legacy:
         require(set(provider) <= {"name", "env", "api", "request", "models"})
         require(set(model) <= {"name", "family", "api", "request", "capabilities", "variants",
@@ -456,15 +460,25 @@ def configuration():
     executable = engine()
     require(not os.environ.get("OPENCODE_MODELS_PATH") and not os.environ.get("OPENCODE_MODELS_URL"))
     files = Files()
+    documents = [azure_document(files.config(path)) for path in config_paths()]
+    # Use the highest-precedence explicit Azure Astra entry (6.2 wins within
+    # one document). Preserve the legacy catalog default without an entry.
+    # Do not fall back if the selected model later fails routing validation.
+    model_id = LEGACY_MODEL
+    for provider, _ in reversed(documents):
+        models = provider.get("models", {})
+        if CURRENT_MODEL in models or LEGACY_MODEL in models:
+            model_id = CURRENT_MODEL if CURRENT_MODEL in models else LEGACY_MODEL
+            break
     # Standard Azure catalog defaults. AzurePlugin runs BEFORE config-provider.
     provider_api = {"type": "aisdk", "package": "@ai-sdk/azure"}
-    model_api = {"type": "native", "settings": {}, "id": MODEL}
+    model_api = {"type": "native", "settings": {}, "id": model_id}
     provider_body = {}
     if os.environ.get("AZURE_RESOURCE_NAME"):
         provider_body["resourceName"] = os.environ["AZURE_RESOURCE_NAME"]
     model_body, env_names = {}, ["AZURE_API_KEY"]
-    for path in config_paths():
-        provider, model = azure_document(files.config(path))
+    for provider, legacy in documents:
+        provider, model = azure_route(provider, legacy, model_id)
         if "env" in provider:
             env_names = provider["env"]
             require(type(env_names) is list and all(type(n) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n) for n in env_names))
@@ -538,7 +552,7 @@ def configuration():
         base = "https://" + resource + ".openai.azure.com/openai"
     version = settings.get("apiVersion", "v1")
     require(type(version) is str and re.fullmatch(r"[A-Za-z0-9.-]{1,128}", version) is not None)
-    return base + "/v1/responses?" + urllib.parse.urlencode({"api-version": version}), key, alias
+    return model_id, (base + "/v1/responses?" + urllib.parse.urlencode({"api-version": version}), key, alias)
 
 
 def request_input(stream):
@@ -656,14 +670,14 @@ def main(argv=None, stdin=None, stdout=None, stderr=None):
             require(stdin.read(1) == b"")
         else:
             watch_disconnect(stdin)
-        config = configuration()
-        result = dict(IDENTITY)
+        model_id, route = configuration()
+        result = {"version": 1, "provider": "azure", "model": model_id, "available": True}
         if request is not None:
             # Socket timeouts alone do not bound a slow-drip response body.
             remaining = 55 - (time.monotonic() - started)
             require(remaining > 0)
             signal.setitimer(signal.ITIMER_REAL, min(45, remaining))
-            result["answer"] = answer(request, config)
+            result["answer"] = answer(request, route)
         stdout.write(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
         stdout.flush()
         return 0

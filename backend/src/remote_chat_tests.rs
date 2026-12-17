@@ -210,6 +210,22 @@ async fn remote_chat_preserves_context_truncation_and_escaped_answer_budget() {
 }
 
 #[tokio::test]
+async fn remote_chat_accepts_current_astra_probe_and_answer() {
+    let (root, state) = fixture();
+    let mut wire = identity();
+    wire["model"] = json!("gpt-6.2-astra");
+    fs::write(root.path().join("probe.json"), wire.to_string()).unwrap();
+    wire["answer"] = json!("Current Astra answer");
+    fs::write(root.path().join("answer.json"), wire.to_string()).unwrap();
+    let config = response_json(request(state.clone(), "GET", "/api/config", Value::Null).await).await;
+    assert_eq!(config["chat"], true);
+    let answer = request(state, "POST", "/api/chat", input()).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(response_json(answer).await["answer"], "Current Astra answer");
+    assert_eq!(calls(root.path()), "PA");
+}
+
+#[tokio::test]
 async fn remote_chat_authentication_and_validation_do_not_launch_ssh() {
     let (root, state) = fixture();
     for (method, path) in [("GET", "/api/config"), ("POST", "/api/chat")] {
