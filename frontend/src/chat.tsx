@@ -204,10 +204,10 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime 
         <textarea ref={composer} id="question" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault()
-            if (!event.repeat) event.currentTarget.form?.requestSubmit()
+            if (available && !event.repeat) event.currentTarget.form?.requestSubmit()
           }
-        }} disabled={busy || !available} placeholder="What does this output mean for my spec?" rows={3} />
-        <div><span>Enter to send. Shift+Enter for a new line. Verify AI answers.</span><button type="button" disabled={busy || !messages.length} onClick={() => { setMessages([]); setTruncated(false); setNotice(""); setAnswerContext(null) }}>Clear chat</button><button className="primary" disabled={busy || !available || !question.trim()}>Ask</button></div>
+        }} disabled={busy} placeholder="What does this output mean for my spec?" rows={3} />
+        <div><span>{available ? "Enter to send. Shift+Enter for a new line. Verify AI answers." : "You can draft a question, but sending is unavailable until chat is ready. Shift+Enter for a new line."}</span><button type="button" disabled={busy || !messages.length} onClick={() => { setMessages([]); setTruncated(false); setNotice(""); setAnswerContext(null) }}>Clear chat</button><button className="primary" disabled={busy || !available || !question.trim()}>Ask</button></div>
       </form>
     </main>
   </div>

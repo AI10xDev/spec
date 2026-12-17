@@ -158,12 +158,20 @@ test("failed log refresh permits file-bound spec-only chat with a disclosure", a
   expect(state.unexpected).toEqual([])
 })
 
-test("existing: provider-unconfigured chat opens but cannot invent an answer", async ({ page, context }) => {
+test("unavailable local chat accepts a draft without sending it", async ({ page, context }) => {
   const state = await fixture(context, page, { chat: false })
   const chat = await openChat(page)
   await expect(chat.getByText(/AI chat is not configured/)).toBeVisible()
   await expect(chat.getByText(/automatically checks your local OpenCode provider and model/)).toBeVisible()
-  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const draft = "What does this spec say?"
+  await question.click({ timeout: 5000 })
+  await chat.keyboard.type(draft)
+  await expect(question).toHaveValue(draft)
+  await expect(chat.getByRole("button", { name: "Ask", exact: true })).toBeDisabled()
+  await question.press("Enter")
+  await expect(question).toHaveValue(draft)
+  await expect(chat.locator(".assistant")).toHaveCount(0)
   expect(state.requests).toHaveLength(0)
 })
 
@@ -207,8 +215,16 @@ test("unavailable remote chat directs setup to the build host without a session 
   await expect(warning).toContainText("return to this window to refresh chat availability")
   await expect(warning).toContainText("Remote failures do not fall back to local AI")
   await expect(chat.getByRole("region", { name: "Chat context" })).toContainText("saving an execution profile blocks staged builds")
-  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
-  await expect(chat.getByRole("button", { name: "Ask", exact: true })).toBeDisabled()
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const ask = chat.getByRole("button", { name: "Ask", exact: true })
+  const draft = "What did the remote build do?"
+  await question.click({ timeout: 5000 })
+  await chat.keyboard.type(draft)
+  await expect(question).toHaveValue(draft)
+  await expect(ask).toBeDisabled()
+  await question.press("Enter")
+  await expect(question).toHaveValue(draft)
+  await expect(chat.locator(".assistant")).toHaveCount(0)
   await expect(chat.getByRole("textbox", { name: /session.*id/i })).toHaveCount(0)
   await expect(chat.getByText(/SPEC_OPENCODE_SESSION_ID|Choose a provider in workspace Settings/)).toHaveCount(0)
   expect(state.requests).toHaveLength(0)
@@ -217,9 +233,15 @@ test("unavailable remote chat directs setup to the build host without a session 
   // Returning after a host-side fix refreshes capabilities without a Settings save.
   await context.route("**/api/config", (route) => route.fulfill({ json: { execution: true, chat: true, completion: false, realtime: false, azureRealtime: false } }))
   await chat.evaluate(() => window.dispatchEvent(new Event("focus")))
-  await expect(chat.getByRole("textbox", { name: "Your question" })).toBeEnabled()
+  await expect(ask).toBeEnabled()
   await expect(warning).toHaveCount(0)
+  await expect(question).toHaveValue(draft)
   expect(state.requests).toHaveLength(0)
+  await question.press("Enter")
+  await expect(chat.locator(".assistant")).toHaveCount(1)
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.requests).toHaveLength(1)
+  expect(state.requests[0]).toMatchObject({ messages: [{ role: "user", content: draft }] })
   expect(state.mutations).toEqual([])
 })
 
