@@ -75,6 +75,7 @@ function peer(
     usage?: "missing" | "zero" | "bad" | "duplicate"
     failure?:
       | "model"
+      | "invalid-write"
       | "sse"
       | "cancel"
       | "supervisor-permission"
@@ -449,6 +450,10 @@ function peer(
           builderStarted = true
           started.resolve()
           if (options.failure === "sse") stream.resolve()
+          else if (options.failure === "invalid-write")
+            event(sessionID, "session.next.step.failed", {
+              error: { type: "unknown", message: "Invalid JSON input for openai-responses tool call write" },
+            })
           else if (options.failure === "model" || options.failure === "cancel")
             event(sessionID, "session.next.step.failed", { error: { message: options.failure } })
           else if (options.failure === "task")
@@ -911,6 +916,16 @@ describe("spec supervisor orchestration", () => {
         new Set(Object.values(server.ids).map((id) => `/api/session/${id}/interrupt`)),
       )
     }
+  })
+
+  test("reports malformed write arguments without replaying the integrator", async () => {
+    const server = peer({ failure: "invalid-write" })
+    await expect(server.run({ stage: "integrator", handoff: { version: 1, stage: "builder", report } })).rejects.toThrow(
+      /Invalid JSON input for openai-responses tool call write.*Inspect the workspace for earlier changes/,
+    )
+    const prompts = server.calls.filter((call) => call.route === `/api/session/${server.ids.builder}/prompt`)
+    expect(prompts).toHaveLength(1)
+    expect(JSON.stringify(prompts[0].body)).toContain("Prefer small, targeted edits")
   })
 
   test("identifies the integrator and its deployment on a provider failure", async () => {

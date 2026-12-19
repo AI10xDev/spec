@@ -1004,7 +1004,12 @@ export async function coordinate(input: {
               break
             }
           }
-          throw new Error(`${role === "builder" ? label : "Supervisor advisory"} (${models[role].providerID}/${models[role].id}) failed: ${JSON.stringify(data.error)}`)
+          {
+            const hint = role === "builder" && asRecord(data.error)?.message === "Invalid JSON input for openai-responses tool call write"
+              ? " Inspect the workspace for earlier changes before continuing. Use small, targeted edits for the remaining work."
+              : ""
+            throw new Error(`${role === "builder" ? label : "Supervisor advisory"} (${models[role].providerID}/${models[role].id}) failed: ${JSON.stringify(data.error)}${hint}`)
+          }
         case "session.next.retried":
           throw new Error(`${role === "builder" ? label : "Supervisor advisory"} (${models[role].providerID}/${models[role].id}) failed: ${JSON.stringify(data.error)}`)
         case "session.next.compaction.started":
@@ -1230,6 +1235,7 @@ export async function coordinate(input: {
         : "For multi-step work, initialize or reconcile structured todos with todowrite for this sweep and maintain them through verification. Prior completed lists are history, not this sweep's progress."
       const questions = continueSweep ? blockerGuidance : "Questions are NOT auto-answered: rejection means user input is required. Report the exact question, options and blocker in your final report for Spec UI user followup; never invent an answer or interpret rejection as approval."
       return `${context(instructions)}\nYou are ${models.builder.id}, the ${label}. Respect workspace instructions. ${scope} Completed spec lines start with a single '# ' outside code blocks; preserve them as context. Work only in this workspace. Read/edit tools are available subject to the stage scope; other permitted tool requests receive automatic once for this executing session and stage, never persistent grants. The supervisor is advisory only and cannot block your work. Never delegate tasks, switch models, or persist grants. Follow host advisory constraints, which are not a sandbox. ${questions} ${todos} Todo writes are bookkeeping, not authorization for future actions. Finish with a concrete report including explored files, edits, experiments/checks and results, plan and blockers, at most 120 KiB UTF-8; preserve any requested SPEC_BUILD_MEMORY_V1 report exactly.` +
+      (stage === "integrator" ? "\nPrefer small, targeted edits over whole-file rewrites. For large new files, write a short initial section and add the rest in separate edits. Escape quotes, backslashes and newlines in JSON tool arguments." : "") +
       (continueSweep ? `\n${continuationProtocol}` : "") +
       (rolloverPolicy ? "\nThe runner may continue this sweep in a fresh session. Keep the checklist current and mention key paths, edits and check results concisely as you work. Only emit final report markers when the stage is complete." : "")
     }
