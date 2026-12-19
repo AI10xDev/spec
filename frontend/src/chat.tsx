@@ -34,7 +34,7 @@ async function editorBuffer(name: string, signal: AbortSignal): Promise<Tab | nu
   })
 }
 
-export function Chat({ name, api, available, execution, realtime, azureRealtime }: { name: string; api: ChatApi; available: boolean; execution: boolean; realtime: boolean; azureRealtime: boolean }) {
+export function Chat({ name, api, available, execution, realtime, azureRealtime, buffer }: { name: string; api: ChatApi; available: boolean; execution: boolean; realtime: boolean; azureRealtime: boolean; buffer?: Tab }) {
   const [context, setContext] = useState<Context | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [question, setQuestion] = useState("")
@@ -53,7 +53,7 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime 
   const submission = useRef<AbortController | null>(null)
 
   async function refresh(fromLog: boolean, signal: AbortSignal, fallback = true): Promise<Context> {
-    const tab = await editorBuffer(name, signal)
+    const tab = buffer ?? await editorBuffer(name, signal)
     signal.throwIfAborted()
     let document: Document | Tab
     try {

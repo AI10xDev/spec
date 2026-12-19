@@ -4,12 +4,15 @@ import { completionMarker } from "./completion-marker"
 import { editorSpacing } from "./editor-spacing"
 import { highlightSpec } from "./highlighting"
 import { recordEdit, stepHistory, type EditorHistory, type EditorSnapshot } from "./tabs"
+import { httpRequest } from "./transport"
+import type { Api } from "./transport"
 
 type Props = {
   active: boolean
   name: string
   value: string
   token: string
+  gatewayRequest?: Api
   available: boolean
   enabled: boolean
   onEnabled: (enabled: boolean) => void
@@ -17,7 +20,7 @@ type Props = {
   onSave: () => void
 }
 
-export function Editor({ active, name, value: content, token, available, enabled, onEnabled, onChange, onSave }: Props) {
+export function Editor({ active, name, value: content, token, gatewayRequest, available, enabled, onEnabled, onChange, onSave }: Props) {
   // Textarea values and caret offsets use LF, even when the saved file uses CRLF.
   const value = content.replace(/\r\n?/g, "\n")
   const input = useRef<HTMLTextAreaElement>(null)
@@ -110,14 +113,9 @@ export function Editor({ active, name, value: content, token, available, enabled
     const timer = setTimeout(async () => {
       setMessage("Completing sentence part...")
       try {
-        const response = await fetch("/api/completions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ prefix }),
-          signal: controller.signal,
-        })
-        if (!response.ok) throw new Error("Completion unavailable. Continue typing to retry.")
-        const result = await response.json() as { suffix: string }
+        const result = gatewayRequest
+          ? await gatewayRequest<{ suffix: string }>("/completions", { prefix }, "POST", controller.signal)
+          : await httpRequest<{ suffix: string }>(token, "/completions", { prefix }, "POST", controller.signal)
         if (controller.signal.aborted) return
         setSuggestion({ value, start: selection.start, suffix: result.suffix })
         setMessage("")
@@ -126,7 +124,7 @@ export function Editor({ active, name, value: content, token, available, enabled
       }
     }, 500)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [value, prefix, selection.start, ready, token])
+  }, [value, prefix, selection.start, ready, token, gatewayRequest])
 
   useLayoutEffect(() => {
     if (!active) {
