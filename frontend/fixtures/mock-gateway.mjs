@@ -7,6 +7,7 @@ export function startMockGateway({ tls, origin } = {}) {
   const document = { name: "demo.md", revision: "synthetic-1", content: "# Synthetic gateway workspace\n" }
   let revision = 1
   let builds = 0
+  let interruptSave = false
   const run = () => ({ id: "synthetic-run", name: document.name, status: "completed", stage: "builder", output: "Mock only: no SSH or build was launched.", truncated: false, continuable: true, approvable: false })
   const sockets = new Set()
   const server = Bun.serve({
@@ -47,6 +48,7 @@ export function startMockGateway({ tls, origin } = {}) {
             if (frame.body?.revision !== document.revision || typeof frame.body?.content !== "string") { reply(409, { error: "Synthetic revision conflict" }); break }
             document.content = frame.body.content
             document.revision = `synthetic-${++revision}`
+            if (interruptSave) { interruptSave = false; socket.close(1012); break }
             reply(200, document)
             break
           case "GET /repository": reply(200, { connected: false, dirty: false, directory: null, model: "" }); break
@@ -63,5 +65,5 @@ export function startMockGateway({ tls, origin } = {}) {
       },
     },
   })
-  return { server, disconnect: () => { for (const socket of sockets) socket.close(1012) }, builds: () => builds }
+  return { server, disconnect: () => { for (const socket of sockets) socket.close(1012) }, interruptNextSave: () => { interruptSave = true }, builds: () => builds }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,css}", "!!**/dist", "!!**/test-results", "!!**/playwright-report"]
+    "includes": ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,css}", "!!**/dist", "!!**/dist-extension", "!!**/test-results", "!!**/playwright-report"]
   },
   "linter": {
     "rules": {
