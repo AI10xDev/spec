@@ -386,6 +386,17 @@ not prompt or tool contents. This is a comparison to the catalog, not a
 provider guarantee: automatic compaction reserves headroom, and Sol pacing
 can keep requests below the catalog window even in context-only mode.
 
+### Azure capacity retries
+
+If Azure rejects a Builder or Integrator step with `no_capacity`, the runner
+waits for the session to become idle and sends a short continuation in the
+same session, using the same model. It allows three retries across the run
+(1, 2, then 4 seconds), subject to the original deadline and token limits.
+Only an owned failed step with no text or tool calls and no outstanding work
+qualifies. The runner counts reported failure tokens and marks usage unresolved.
+If capacity stays unavailable, the run fails and retains its claims for manual
+recovery. A retry does not relaunch the job or repeat the original prompt.
+
 ### Checking an Azure token rate limit
 
 The [paced execution-host engine](../session/README.md#sol-request-pacing) spaces supervised Sol HTTP attempts, including native retries. Its defaults are **187,500 estimated TPM and 187 RPM per engine process**, based on the Australia East deployment's 250,000 TPM and 250 RPM. Set `SPEC_SOL_TPM` and `SPEC_SOL_RPM` to positive integer client targets in the execution user's environment. Divide the budget among simultaneous builds and leave headroom for other clients; the limiter does not coordinate processes or change Azure quota. Builder and supervisor requests to Astra are unaffected.

@@ -103,7 +103,7 @@ function peer(
     probeEffect?: "allow" | "deny"
     probeWrongID?: boolean
     probeRejectFailure?: boolean
-    hierarchy?: readonly ("budget" | "advanced-budget" | "budget-with-tool-work" | "idle-incomplete" | "context" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete" | ScriptedReply)[]
+    hierarchy?: readonly ("budget" | "advanced-budget" | "budget-with-tool-work" | "idle-incomplete" | "context" | "capacity" | "capacity-after-tool" | "compaction" | "compaction-after-steps" | "manual-compaction" | "unrelated-error" | "unsettled-tool" | "complete" | ScriptedReply)[]
     replayCheckpoints?: boolean
     leaveParentActive?: boolean
     resumeRetiredParent?: boolean
@@ -412,6 +412,21 @@ function peer(
           if (pass === "advanced-budget")
             event(sessionID, "todo.updated", { todos: todos.map((item, i) => i === 1 ? { ...item, status: "completed" } : item) })
           if (pass !== "idle-incomplete") running.add(sessionID) // The next model step could start until interrupted.
+        } else if (pass === "capacity" || pass === "capacity-after-tool") {
+          const assistantMessageID = start("builder")
+          if (pass === "capacity-after-tool") {
+            const call = { assistantMessageID, callID: "work" }
+            event(sessionID, "session.next.tool.called", { ...call, tool: "bash", input: { command: "bun test" } })
+            event(sessionID, "session.next.tool.success", call)
+          }
+          const error = { type: "unknown", message: "no_capacity: The system is currently experiencing high demand" }
+          const failed = event(sessionID, "session.next.step.failed", {
+            assistantMessageID, error,
+            tokens: { input: 7, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+          receive({ ...failed, id: `evt_${++sequence}` })
+          event(sessionID, "session.error", { error })
+          if (!holdActive) running.delete(sessionID)
         } else if (pass === "context" || pass === "unrelated-error") {
           const message = start("builder")
           const err = pass === "context"
@@ -1060,6 +1075,42 @@ describe("executing context diagnostics", () => {
     expect(sample?.value).toContain("peakInputTokens=unknown")
     expect(sample?.value).toContain("inputWindowTokens=40 utilization=unknown")
     expect(sample?.value).toContain("inputSamples=0 coverage=unavailable")
+  })
+})
+
+describe("Azure capacity backoff", () => {
+  test("continues once in the same session, counting duplicate failure telemetry once", async () => {
+    const server = peer({ hierarchy: ["capacity", "complete"] })
+    const result = await server.run()
+    expect(result.report).toBe(report)
+    expect(result.builderTokens).toBe(28)
+    expect(result.usage).toBe("unresolved")
+    expect(server.executionIDs).toEqual([result.builderSessionID, result.builderSessionID])
+    const prompts = server.calls.filter(call => call.route === `/api/session/${result.builderSessionID}/prompt`)
+    expect(JSON.stringify(prompts[1].body)).not.toContain("Implement feature")
+  })
+
+  test("stops after three increasing delays", async () => {
+    const server = peer({ hierarchy: ["capacity", "capacity", "capacity", "capacity"] })
+    await expect(server.run({ policy: { ...policy, runTimeoutMs: 12000 } })).rejects.toThrow("no_capacity")
+    expect(server.executionIDs).toHaveLength(4)
+    expect(server.output.filter(item => item.value.includes("no_capacity: retry")).map(item => item.value)).toEqual([
+      "Builder Azure no_capacity: retry 1/3 in 1000ms",
+      "Builder Azure no_capacity: retry 2/3 in 2000ms",
+      "Builder Azure no_capacity: retry 3/3 in 4000ms",
+    ])
+  }, 15000)
+
+  test("does not retry a step that already executed a tool", async () => {
+    const server = peer({ hierarchy: ["capacity-after-tool"] })
+    await expect(server.run()).rejects.toThrow("no_capacity")
+    expect(server.executionIDs).toHaveLength(1)
+  })
+
+  test("the run deadline cancels backoff before another admission", async () => {
+    const server = peer({ hierarchy: ["capacity"] })
+    await expect(server.run({ policy: { ...policy, runTimeoutMs: 400 } })).rejects.toThrow("Run deadline exceeded")
+    expect(server.executionIDs).toHaveLength(1)
   })
 })
 

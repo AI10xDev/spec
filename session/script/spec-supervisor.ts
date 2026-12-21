@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, symlink, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
 /**
  * Usage: bun script/spec-supervisor.ts directory snapshot [builderSessionID]
@@ -12,7 +13,8 @@ import path from "node:path"
  * Numeric budgets stop at reported usage; they cannot reserve in-flight tokens.
  * V2 compaction has no step usage. With bounded rollover it is interrupted and
  * the sweep's usage remains unresolved; otherwise compaction aborts the sweep.
- * No coordinator prompt retries or model fallback. Native RequestExecutor can retry
+ * Only capacity-rejected steps get bounded same-session continuation; no model fallback.
+ * Native RequestExecutor can retry
  * provider HTTP requests twice internally, without publishing session retry events.
  * Abnormal-exit token totals are incomplete: late settlements may be lost on shutdown.
  * Exclusive session claims coordinate only invocations using the same local state
@@ -45,6 +47,7 @@ export const POLICY_EXAMPLE =
 type RolloverPolicy = { maxDepth: number; maxTotalTokens: number }
 type RolloverReason = "token-budget" | "context-limit"
 const NO_PROGRESS_ROLLOVERS = 2
+const MAX_CAPACITY_RETRIES = 3
 const MAX_CONTINUATIONS_WITHOUT_PROGRESS = 3
 const CONTINUE_MARKER = "SPEC_SWEEP_CONTINUE_V1"
 const BLOCKER_LIMIT = 8
@@ -413,6 +416,12 @@ function catalogInputWindow(value: unknown) {
   return { context, input, window }
 }
 
+function isCapacityFailure(value: unknown) {
+  const error = asRecord(value)
+  return error?.code === "no_capacity" || error?.type === "no_capacity" ||
+    (typeof error?.message === "string" && /^no_capacity(?:\:|$)/.test(error.message))
+}
+
 function isContextLimit(value: unknown) {
   const error = asRecord(value)
   const data = asRecord(error?.data)
@@ -531,6 +540,7 @@ export async function coordinate(input: {
   let total = 0
   let builderTokens = 0
   let usageUnresolved = false
+  let capacityRetries = 0
   let modelWindow: ReturnType<typeof catalogInputWindow> | undefined
   let peakInput: { tokens: number; sessionID: string } | undefined
   let inputSamples = 0
@@ -731,7 +741,8 @@ export async function coordinate(input: {
       throw new Error("Invalid durable admission acknowledgement")
   }
   const settled = (role: Role) =>
-    !actors[role].pending.size && !actors[role].active.size && actors[role].steps >= actors[role].requiredSteps
+    !actors[role].pending.size && !actors[role].active.size &&
+    (actors[role].capacityPending || actors[role].steps >= actors[role].requiredSteps)
   const idle = (role: Role) => actors[role].idle && settled(role)
   async function handleRequest(kind: "permission" | "question", data: Record<string, unknown>, toolCall?: ToolCall) {
     const requestID = text(data.id)
@@ -900,6 +911,7 @@ export async function coordinate(input: {
           )
             throw new Error(`${role} model/agent changed; no fallback permitted`)
           if (current.ended.has(message) || current.active.has(message)) break
+          if (current.capacityPending) throw new Error("Execution resumed during capacity backoff")
           current.active.add(message)
           current.revision++
           current.idle = false
@@ -928,6 +940,7 @@ export async function coordinate(input: {
             if (current.report) output(role, current.id, current.report)
           }
           current.active.delete(message)
+          current.toolSteps.delete(message)
           current.revision++
           current.idle = false
           current.steps++
@@ -963,6 +976,7 @@ export async function coordinate(input: {
           const key = JSON.stringify([message, callID])
           if (!current.active.has(message)) throw new Error("Tool call without owned step")
           if (current.tools.has(key)) throw new Error("Duplicate tool call context")
+          current.toolSteps.add(message)
           current.tools.set(key, {
             sessionID: current.id,
             assistantMessageID: message,
@@ -989,6 +1003,30 @@ export async function coordinate(input: {
         }
         case "session.next.step.failed":
         case "session.error":
+          if (role === "builder" && !previous && !current.rollover && isCapacityFailure(data.error)) {
+            // A session error may echo the failed step. Only an owned, promoted
+            // step with no tool calls can authorize a continuation.
+            if (event.type === "session.error" && current.capacityPending) break
+            if (event.type === "session.next.step.failed" && typeof data.assistantMessageID === "string") {
+              const message = data.assistantMessageID
+              if (current.ended.has(message)) break
+              if (current.active.size === 1 && current.active.has(message) && !current.pending.size &&
+                !current.tools.size && !current.toolSteps.has(message) && !current.texts.get(message)) {
+                current.active.delete(message)
+                current.ended.add(message)
+                current.revision++
+                current.idle = false
+                usageUnresolved = true
+                if (data.tokens !== undefined) countUsage(role, current, data.tokens, true)
+                if (policy.maxTokens !== null && current.tokens >= policy.maxTokens)
+                  throw new Error(`Reported token budget reached: ${current.tokens}/${policy.maxTokens}`)
+                if (capacityRetries < MAX_CAPACITY_RETRIES) {
+                  current.capacityPending = true
+                  break
+                }
+              }
+            }
+          }
           if (role === "builder" && rolloverPolicy) {
             const contextLimited = isContextLimit(data.error)
             if (contextLimited || (current.interrupting && isInterrupt(data.error))) {
@@ -1256,7 +1294,7 @@ export async function coordinate(input: {
     await promptBuilder(builderPrompt(false))
     for (;;) {
       const current = actors.builder
-      await until(() => !!current.rollover || (idle("builder") && current.steps > 0), policy.runTimeoutMs, `${label} completion`)
+      await until(() => !!current.rollover || idle("builder"), policy.runTimeoutMs, `${label} completion`)
       guard()
       if (!current.rollover) {
         const draining = queue
@@ -1264,6 +1302,20 @@ export async function coordinate(input: {
         guard()
         if (!current.rollover) {
           if (draining !== queue || !idle("builder")) continue
+          if (current.capacityPending) {
+            const wait = 1000 * 2 ** capacityRetries++
+            output("runner", current.id, `${label} Azure no_capacity: retry ${capacityRetries}/${MAX_CAPACITY_RETRIES} in ${wait}ms`)
+            await delay(wait, undefined, { signal }).catch(error => {
+              guard()
+              throw error
+            })
+            guard()
+            if (current.rollover || draining !== queue || !idle("builder") || current.tools.size)
+              throw new Error("Execution changed during capacity backoff")
+            current.capacityPending = false
+            await promptBuilder("Resume the same request after an Azure capacity rejection. Continue from the last settled step in this session. Preserve the original scope and reporting instructions. Verify existing work before proceeding; do not replay completed actions.")
+            continue
+          }
           if (current.finish !== "stop" || !current.report.trim() || current.tools.size)
             throw new Error(`${label} became idle without a final report from a settled model step`)
           const checkpoint = continueSweep ? sweepCheckpoint(current.report) : undefined
@@ -1404,7 +1456,7 @@ export async function coordinate(input: {
         output("runner", actors.builder.id, `Session claim retained for manual recovery: ${claim.file}`)
     } else {
       if (usageUnresolved)
-        output("runner", actors.builder.id, `Usage unresolved after rollover: reportedTokens=${total} is a lower bound; compaction, failed or interrupted work may be unreported.`)
+        output("runner", actors.builder.id, `Usage unresolved after ${capacityRetries ? "capacity retry" : "rollover"}: reportedTokens=${total} is a lower bound; compaction, failed or interrupted work may be unreported.`)
       for (const claim of claims) {
         if (claim.file.endsWith(`/${actors.supervisor.id}.lock`) && !interrupted.has(actors.supervisor.id)) {
           output("runner", actors.supervisor.id, `Advisory shutdown unconfirmed; session claim retained for manual recovery: ${claim.file}`)
@@ -1433,6 +1485,8 @@ function actor(sessionID: string) {
     pending: new Set<string>(),
     issued: new Set<string>(),
     active: new Set<string>(),
+    capacityPending: false,
+    toolSteps: new Set<string>(),
     ended: new Set<string>(),
     texts: new Map<string, string>(),
     tools: new Map<string, ToolCall>(),
