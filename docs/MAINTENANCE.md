@@ -17,8 +17,16 @@ saved workspace file choice. It never falls back to the focused editor tab. Choo
 a saved file without navigating away from the editor. **Bind selected saved spec**
 captures its saved revision and keeps both reviews Off; only then do the switches
 enable that bound session.
+
+The authenticated legacy `PUT /api/maintenance/sessions` API also supports
+creating and enabling in one call: with no existing session, version `0` and
+the exact saved name/revision are required. That compatibility path is not
+used by the popup. `rebind: true` always requires both reviews Off and no owned
+cycle; it cannot enable or retarget a running review.
+
 Unsaved editor changes block binding that file. Failed/stale file lookups never
-fall back silently to another selection. Refresh the saved selection after a
+fall back silently to another selection. Lookups time out after 30 seconds; use
+**Refresh saved selection** or choose another file. Refresh the saved selection after a
 revision conflict. Changing tabs or the dropdown does not retarget an existing
 session; Stop and reconcile it before explicitly rebinding while Off. Reopening the
 panel resets the dropdown, not the bound session. Existing review switches and Stop
@@ -51,10 +59,14 @@ cancellation, not a fabricated successful Stop.
 
 The panel keeps status, Stop and Close ahead of source/binding guidance, including
 on narrow screens; the remaining details scroll without covering the workspace.
-State reads are serialized: the next GET starts five seconds after the previous
-read settles, not every five seconds regardless of latency. A read that exceeds
+Regular state polls are serialized: the next GET starts five seconds after the
+previous read settles, not every five seconds regardless of latency. A read that exceeds
 30 seconds is aborted, reports a stale-state warning and retries after the same
-gap. Closing aborts the read and clears polling. Writes invalidate older reads;
+gap, even if the original request does not settle on abort. A failed read keeps
+the old state visible but locks legacy controls until a fresh read succeeds.
+Closing the panel with **Close Performance** or Escape aborts its read and clears
+polling. Closing only the detached browser window moves the panel back to the
+editor without resetting it. Writes invalidate older reads;
 polling never retries a mutation or dispatches maintenance work.
 
 Mutation responses also have a **30-second deadline**, including clients that fail
@@ -64,11 +76,26 @@ old state. Non-Stop mutations are disabled until a confirmed response resolves t
 operation or a successful version-checked Stop revokes prior admission. Stop becomes
 available after fresh readback; it is not automatically submitted. A conflict or lost
 Stop response remains uncertain and requires another fresh read. The original
-mutation is never automatically retried. A definitive pre-admission rebind conflict
-(HTTP 409) permits explicit refresh/reselection; it does not strand an unbound panel
-or clear uncertainty from an earlier operation. An uncertainty flag survives panel closure
-and same-tab reload via session storage (in-memory fallback when storage is blocked);
-it stores no spec, token or report. Closing during a write leaves it uncertain.
+mutation is never automatically retried. A definitive pre-admission update rejection
+(for example, HTTP 409 on enable or bind) triggers readback before the controls unlock;
+it doesn't require a Stop or clear uncertainty from an earlier operation.
+
+If the **first bind** lost its response and fresh readback finds no session,
+**Recover pending binding** resets the selector without sending any mutation.
+Choose a saved spec again to bind it explicitly. This does not cancel the original
+request: a late first bind can only bind with both reviews Off, and only one
+version-zero write can win. Check the displayed binding before enabling; if
+readback already finds a session while the operation is still uncertain, use the
+version-checked Stop instead. Other unknown operations do not get this reset.
+If another client created a recursive batch in the meantime, the recovery Stop
+also revokes that batch’s admission; the panel warns before you choose it.
+
+An uncertainty marker survives panel closure and same-tab reload via session
+storage (in-memory fallback when storage is blocked); it stores the recovery type,
+not a spec, token or report. Closing the panel does not interrupt a pending
+response: the browser tab still settles it, and reopening mid-write waits for
+settlement before reading back. Reloading the browser tab while a write is pending
+retains the recovery marker, not the in-flight response.
 A confirmed Stop does not establish that an external publication failed or rolled
 back: the separately persisted milestone still requires effect reconciliation.
 

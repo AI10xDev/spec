@@ -52,6 +52,15 @@ const MAX_CONTINUATIONS_WITHOUT_PROGRESS = 3
 const CONTINUE_MARKER = "SPEC_SWEEP_CONTINUE_V1"
 const BLOCKER_LIMIT = 8
 const BLOCKER_BYTES = 4096
+const SESSION_ID = /^ses_[a-zA-Z0-9_-]+$/
+
+function freshSessionID(...excluded: (string | undefined)[]) {
+  let sessionID: string
+  do sessionID = id("ses")
+  while (excluded.includes(sessionID))
+  return sessionID
+}
+
 type SweepCheckpoint = { progress: string; next: string }
 type Blocker = {
   question: string
@@ -508,6 +517,7 @@ export async function coordinate(input: {
   transport: Transport
   agents: Record<Role, string>
   builderSessionID?: string
+  supervisorSessionID?: string
   claimDirectory?: string
   signal?: AbortSignal
   saveSession?: (id: string) => Promise<void>
@@ -525,12 +535,16 @@ export async function coordinate(input: {
   const continueSweep = !!rolloverPolicy && !input.retainedTask
   const totalTokenLimit = policy.sessionRollover?.maxTotalTokens
   const signal = AbortSignal.any([stop.signal, ...(input.signal ? [input.signal] : [])])
-  const root = actor(input.builderSessionID ?? id("ses"))
+  const builderSessionID = input.builderSessionID ?? freshSessionID(input.supervisorSessionID)
+  const supervisorSessionID = input.supervisorSessionID ?? freshSessionID(builderSessionID)
+  if (!SESSION_ID.test(builderSessionID)) throw new Error("Invalid builder session ID")
+  if (!SESSION_ID.test(supervisorSessionID)) throw new Error("Invalid supervisor session ID")
+  if (builderSessionID === supervisorSessionID) throw new Error("Supervisor and executing sessions must be distinct")
+  const root = actor(builderSessionID)
   const actors = {
     builder: root,
-    supervisor: actor(id("ses")),
+    supervisor: actor(supervisorSessionID),
   }
-  if (!/^ses_[a-zA-Z0-9_-]+$/.test(actors.builder.id)) throw new Error("Invalid builder session ID")
   const output = input.output ?? (() => {})
   const seen = new Set<string>()
   const reviewed = new Set<string>()
@@ -1366,7 +1380,7 @@ export async function coordinate(input: {
       if (current.pending.size) throw new Error("Cannot roll over with an unpromoted prompt")
       if (current.active.size) usageUnresolved = true
       checkRolloverProgress(current, cause)
-      const next = actor(id("ses"))
+      const next = actor(freshSessionID(actors.supervisor.id, current.id, ...retired.keys()))
       next.apiModelID = current.apiModelID
       // If the successor emits no checkpoint, retain the last one instead of
       // stacking a chain of increasingly long prompt histories.
@@ -1545,13 +1559,19 @@ export function httpTransport(url: string, headers: Record<string, string>): Tra
   }
 }
 
-export function childEnvironment(configDirectory: string, password: string) {
+export function childEnvironment(
+  configDirectory: string,
+  password: string,
+  supervisor?: { sessionID: string; agent: string },
+) {
   return {
     ...process.env,
     OPENCODE_CONFIG_DIR: configDirectory,
     OPENCODE_SERVER_USERNAME: "opencode",
     OPENCODE_SERVER_PASSWORD: password,
     SPEC_BUILD_SUPERVISED: "1",
+    SPEC_RESPONSES_SUPERVISOR_SESSION: supervisor?.sessionID,
+    SPEC_RESPONSES_SUPERVISOR_AGENT: supervisor?.agent,
     OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS: undefined,
     OPENCODE_QUESTION_AUTO_RECOMMEND: undefined,
     SPEC_BUILD_SESSION_FILE: undefined,
@@ -1589,6 +1609,7 @@ export async function run(directory: string, snapshot: string, builderSessionID?
   const config = await mkdtemp(path.join(os.tmpdir(), "spec-supervisor-"))
   const models = modelsForStage(stage)
   const agents = { builder: id(`spec-${stage}`), supervisor: id("spec-supervisor") }
+  const supervisor = { sessionID: freshSessionID(builderSessionID), agent: agents.supervisor }
   const stop = new AbortController()
   const shutdown = () => stop.abort(new Error("Spec supervision cancelled"))
   process.on("SIGINT", shutdown)
@@ -1646,7 +1667,7 @@ export async function run(directory: string, snapshot: string, builderSessionID?
         stdin: "ignore",
         stdout: "pipe",
         stderr: "inherit",
-        env: childEnvironment(config, password),
+        env: childEnvironment(config, password, supervisor),
       },
     )
     child = server
@@ -1690,6 +1711,7 @@ export async function run(directory: string, snapshot: string, builderSessionID?
       retainedTask: process.env.SPEC_BUILD_RECURSIVE === "1",
       agents,
       builderSessionID,
+      supervisorSessionID: supervisor.sessionID,
       transport: httpTransport(url, {
         Authorization: `Basic ${btoa(`opencode:${password}`)}`,
         "Content-Type": "application/json",

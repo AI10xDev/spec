@@ -1,4 +1,5 @@
 import "./retirement-guard"
+import { blockPerformancePopup } from "./inline-performance-fixture"
 import { escapePerformancePopup } from "./performance-popup-close"
 import { test, expect, type Page, type Route } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
@@ -134,6 +135,79 @@ test("dirty captured text blocks drafting and is never uploaded",async({page})=>
   await expect(dialog.getByRole("button",{name:"Review recursive batch"})).toBeDisabled()
   await expect(dialog).toContainText("Save the captured spec")
   expect(writes).toHaveLength(0)
+})
+
+for (const preAdmission of [false, true]) {
+  test(`recursive draft 502 ${preAdmission ? "with a source rejection code permits a new explicit draft" : "without an application code requires exact cancellation"}`, async ({ page }) => {
+    const { writes, held } = await fixture(page, true)
+    const dialog = controls(await openPopup(page))
+    await dialog.getByLabel("Batch target").selectOption("spec")
+    await dialog.getByLabel("Commit author name", { exact: true }).fill("Fixture")
+    await dialog.getByLabel("Commit author email", { exact: true }).fill("fixture@example.invalid")
+    const draft = dialog.getByRole("button", { name: "Review recursive batch" })
+    const cancel = dialog.getByRole("button", { name: "Cancel recursive batch" })
+    await draft.click()
+    await expect.poll(() => held.length).toBe(1)
+    await held[0].fulfill({ status: 502, json: { error: "Source unavailable", ...(preAdmission ? { code: "recursive_draft_source_unavailable" } : {}) } })
+    await expect(dialog.getByRole("alert")).toContainText("Source unavailable")
+    expect(writes).toHaveLength(1)
+    if (preAdmission) {
+      await expect(draft).toBeEnabled()
+      await expect(cancel).toBeDisabled()
+    } else {
+      await expect(draft).toBeDisabled()
+      await expect(dialog.getByText("Operation outcome unknown.", { exact: false })).toBeVisible()
+      await cancel.click()
+      await expect(draft).toBeEnabled()
+      expect(writes[1]).toEqual({ path: "/api/maintenance/recursive/cancel", body: { id: writes[0].body.id } })
+    }
+  })
+}
+
+test("draft, feedback and cancellation settle after explicit panel closure", async ({ page }) => {
+  await blockPerformancePopup(page)
+  const { writes } = await fixture(page)
+  const release = new Map<string, () => void>()
+  await page.context().route("**/api/maintenance/recursive/*", async route => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1)!
+    await new Promise<void>(resolve => { release.set(action, resolve) })
+    await route.fallback()
+  })
+  const panel = controls(page)
+  const close = page.getByRole("button", { name: "Close Performance" })
+  const cancel = panel.getByRole("button", { name: "Cancel recursive batch" })
+  await performance(page).click()
+  await panel.getByLabel("Batch target").selectOption("spec")
+  await panel.getByLabel("Commit author name", { exact: true }).fill("Fixture")
+  await panel.getByLabel("Commit author email", { exact: true }).fill("fixture@example.invalid")
+  await panel.getByRole("button", { name: "Review recursive batch" }).click()
+  await expect.poll(() => release.has("draft")).toBe(true)
+  await close.click()
+  await performance(page).click()
+  await expect(cancel).toBeEnabled() // Exact ID is present even before the draft exists.
+  release.get("draft")!()
+  await expect(panel.getByRole("button", { name: "Approve & run" })).toBeEnabled()
+
+  await panel.getByLabel("Recursive feedback", { exact: true }).fill("Verify the pinned baseline")
+  await panel.getByRole("button", { name: "Send feedback" }).click()
+  await expect.poll(() => release.has("feedback")).toBe(true)
+  await close.click()
+  await performance(page).click()
+  await expect(panel.getByRole("button", { name: "Approve & run" })).toBeDisabled()
+  release.get("feedback")!()
+  await expect(panel).toContainText("Verify the pinned baseline — persisted; awaiting boundary")
+
+  await cancel.click()
+  await expect.poll(() => release.has("cancel")).toBe(true)
+  await close.click()
+  const finished = page.waitForEvent("requestfinished", r => r.url().endsWith("/maintenance/recursive/cancel"))
+  release.get("cancel")!()
+  await finished
+  await performance(page).click()
+  await expect(panel).toContainText("Batch: cancelled")
+  await expect(panel).not.toContainText("Operation outcome unknown")
+  expect(writes.map(w => w.path.split("/").at(-1))).toEqual(["draft", "feedback", "cancel"])
+  expect(writes.map(w => w.body.id)).toEqual(Array(3).fill(writes[0].body.id))
 })
 
 for (const failure of ["blocked", "failed"] as const) {

@@ -4,6 +4,11 @@ This describes the current staged implementation, not proof that an execution
 host or an older tagged Spec release has been upgraded. Repository-save, Optimize
 and Performance retain their separate behavior.
 
+Executing-session continuation does not resume the advisory supervisor. The
+coordinator keeps the same supervisor during an executing-session rollover,
+but starts a fresh supervisor when the coordinator restarts. The runner does
+not persist opaque provider reasoning for that restart path.
+
 ## Isolated source-bound runs
 
 The opt-in authenticated `POST /api/isolated-runs` API uses these same staged

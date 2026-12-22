@@ -65,6 +65,63 @@ async fn maintenance_off_rebind_validates_and_persists_the_selected_spec() {
 }
 
 #[tokio::test]
+async fn maintenance_first_binding_winner_stays_off_and_rejects_late_version_zero_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path());
+    fs::write(a.root.join("b.md"), "Second saved spec\n").unwrap();
+    let first = read(&a.root, "a.md").ok().unwrap();
+    let second = read(&a.root, "b.md").ok().unwrap();
+    assert_eq!(
+        bind(&a, 0, "b.md", &second.revision).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        bind(&a, 0, "a.md", &first.revision).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(put(&a, 0, false, true).await.status(), StatusCode::CONFLICT);
+    let session = load(&a).ok().unwrap().unwrap();
+    assert_eq!(session.version, 1);
+    assert_eq!(session.name, "b.md");
+    assert_eq!(session.revision, second.revision);
+    assert!(!session.bug_review && !session.performance_review);
+    assert!(a.jobs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn maintenance_enable_readback_failure_does_not_report_a_definitive_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path());
+    // The older PUT contract allows first creation and enable in one request.
+    assert_eq!(put(&a, 0, false, true).await.status(), StatusCode::OK);
+    assert!(load(&a).ok().unwrap().unwrap().performance_review);
+    assert_eq!(put(&a, 1, false, false).await.status(), StatusCode::OK);
+
+    // A corrupt historical milestone affects readback, not admission.
+    let mut s = load(&a).ok().unwrap().unwrap();
+    let id = Uuid::new_v4().to_string();
+    s.last_milestone = Some(id.clone());
+    persist(&a, &mut s).ok().unwrap();
+    recovery::atomic(
+        &recovery::directory(&a, true).ok().unwrap(),
+        &format!("publication-{id}"),
+        b"not json",
+    )
+    .ok()
+    .unwrap();
+    let response = put(&a, s.version, false, true).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        json(response).await["error"],
+        "Maintenance update outcome requires readback"
+    );
+    let saved = load(&a).ok().unwrap().unwrap();
+    assert_eq!(saved.version, s.version + 1);
+    assert!(saved.performance_review);
+    assert!(a.jobs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn maintenance_rebind_cannot_stop_and_retarget_an_enabled_session() {
     let dir = tempfile::tempdir().unwrap();
     let a = fixture(dir.path());

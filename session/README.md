@@ -43,6 +43,10 @@ The [runtime policy can enable bounded session rollover](../docs/SUPERVISED_BUIL
 Each successor continues the same stage with a fresh context and budget. Keep the
 Spec backend and runner up to date so continuation feedback carries the original
 saved spec separately and later feedback can use the latest session.
+The advisory supervisor remains separate when the executing session rolls over
+within a coordinator invocation. A new coordinator invocation starts a fresh
+supervisor session; this runner does not persist or restore Responses API
+reasoning across invocations.
 
 ## Sol request pacing
 

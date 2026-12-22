@@ -3,7 +3,8 @@
 The header **Performance** button opens the maintenance popup. Paste a trusted
 public GitHub repository link to run the [recursive workflow](docs/RECURSIVE_MAINTENANCE.md)
 without a saved spec. **Captured saved spec** is still an explicit alternative.
-Review an exact ten-cycle/sixty-minute batch, then explicitly **Approve & run**;
+Review the exact scope and revision, then explicitly **Approve & run** for up to
+ten reserved cycles or sixty elapsed minutes, whichever limit is reached first;
 progress, recent stage output and the last report update in the popup. Validated
 local task-branch commits are separate from external publication.
 Click, Enter or Space opens it; **Close Performance** or Escape inside the panel
@@ -11,6 +12,9 @@ closes it and returns focus without approving or cancelling. Settings disables t
 button. Legacy review switches retain their separate **Spec to maintain** selector
 and **Bind selected saved spec** action, which keeps both switches Off. Legacy
 selection never falls back to editor focus. Existing sessions survive panel closure.
+After a rejected legacy update the controls wait for state readback; no write is
+replayed. If a first bind loses its response and readback finds no session,
+**Recover pending binding** reopens the selector without submitting anything.
 The panel reads `/api/maintenance/sessions` and provides persistent review switches,
 Stop and separate milestone publication review. Scheduler installation is separate.
 See [Continuous maintenance](docs/MAINTENANCE.md) for safeguards and operation.

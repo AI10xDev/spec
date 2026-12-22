@@ -308,6 +308,32 @@ async fn recursive_feedback_is_durable_not_approval_and_does_not_reset_budget() 
 }
 
 #[tokio::test]
+async fn recursive_draft_source_failure_is_tagged_before_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = maintenance_fixture(dir.path());
+    a.remote.as_mut().unwrap().binary = "/bin/false".into();
+    for target in [
+        body!({"name":"a.md", "revision":read(&a.root, "a.md").ok().unwrap().revision}),
+        body!({"repository_url":"https://github.com/ai10xdev/spec"}),
+    ] {
+        let mut payload = body!({"id": Uuid::new_v4().to_string(), "version": 0,
+        "scope": ["Fixture correctness"], "author_name": "Fixture", "author_email": "fixture@example.invalid"});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(target.as_object().unwrap().clone());
+        let response = request(a.clone(), "POST", "/api/maintenance/recursive/draft", payload).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            json(response).await["code"],
+            "recursive_draft_source_unavailable"
+        );
+        assert!(maintenance::load(&a).ok().unwrap().is_none());
+        assert!(a.jobs.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn recursive_changed_saved_revision_cannot_approve_a_draft() {
     let root = tempfile::tempdir().unwrap();
     let a = recursive_fixture(root.path(), 0);

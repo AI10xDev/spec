@@ -1,6 +1,6 @@
 import "./retirement-guard"
 import { useInlinePerformanceFixture } from "./inline-performance-fixture"
-import { test, expect, type Page } from "@playwright/test"
+import { test, expect, type Page, type Route } from "@playwright/test"
 import { createServer, type ViteDevServer } from "vite"
 import type { MaintenanceSession } from "../src/performance-placeholder"
 
@@ -14,9 +14,10 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => { await server?.close() })
 
-async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; invalidB?: boolean } = {}) {
+async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; invalidB?: boolean; holdWrites?: boolean } = {}) {
   let session: MaintenanceSession | null = null
   const writes: Record<string, unknown>[] = []
+  const releaseWrites: (() => void)[] = []
   let releaseB!: () => void
   const blocked = new Promise<void>(resolve => { releaseB = resolve })
   const observed = { requestedB: false, returnedB: false, deletedB: false }
@@ -27,6 +28,7 @@ async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; 
       if (request.method() === "PUT") {
         const body = request.postDataJSON()
         writes.push(body)
+        if (options.holdWrites) await new Promise<void>(resolve => { releaseWrites.push(resolve) })
         if (body.version !== (session?.version ?? 0)) return route.fulfill({ status: 409, json: { error: "Stale version" } })
         session = { id: "fixture", next_at: 0, cycle: null, last_run: null, report: null, ...body,
           version: body.version + 1, status: body.bug_review || body.performance_review ? "waiting" : "off", reason: "" }
@@ -58,8 +60,251 @@ async function fixture(page: Page, options: { holdB?: boolean; failB?: boolean; 
   })
   await page.goto(`${url}#token=selection-fixture`)
   await page.getByRole("tabpanel").getByRole("button", { name: /a.md/ }).click()
-  return { writes, releaseB, observed }
+  return { writes, releaseB, releaseWrites, observed, session: () => session }
 }
+
+test("lost first bind offers explicit recovery after unbound readback without retrying", async ({ page }) => {
+  const { writes } = await fixture(page)
+  let attempts = 0
+  await page.route("**/api/maintenance/sessions", route => {
+    if (route.request().method() !== "PUT") return route.fallback()
+    attempts++
+    return route.abort("failed")
+  })
+  const opener = page.getByRole("button", { name: "Performance", exact: true })
+  await opener.click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
+  await expect(page.getByText(/Operation outcome unknown/)).toBeVisible()
+  await page.getByRole("button", { name: "Close Performance" }).click()
+  await opener.click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("Not bound")
+  await expect(page.getByRole("switch", { name: "Performance review" })).toBeDisabled()
+  expect(attempts).toBe(1)
+  expect(writes).toHaveLength(0)
+  await page.reload()
+  await opener.click()
+  const recover = page.getByRole("button", { name: /Recover pending binding/ })
+  await expect(recover).toBeEnabled()
+  await recover.click()
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  await expect(choice).toBeEnabled()
+  await expect(choice).toHaveValue("")
+  await expect(page.getByText(/Operation outcome unknown/)).toHaveCount(0)
+  await expect(page.getByRole("switch", { name: "Performance review" })).toBeDisabled()
+  expect(attempts).toBe(1)
+  expect(writes).toHaveLength(0)
+  await page.unroute("**/api/maintenance/sessions")
+  await choice.selectOption("c.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: c.md" }).click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("c.md")
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ version: 0, name: "c.md", rebind: true, bug_review: false, performance_review: false })
+})
+
+test("Performance review enables only the explicitly bound revision and survives reopening", async ({ page }) => {
+  const { writes } = await fixture(page)
+  const opener = page.getByRole("button", { name: "Performance", exact: true })
+  const toggle = page.getByRole("switch", { name: "Performance review", exact: true })
+  await opener.click()
+  await expect(toggle).toBeDisabled()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await page.getByRole("button", { name: "Close Performance" }).click()
+  await opener.click()
+  await expect(toggle).toBeChecked()
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toMatchObject({ version: 1, name: "b.md", revision: "r-b.md", rebind: false, bug_review: false, performance_review: true })
+})
+
+test("rejected Performance enable refreshes the binding without an automatic retry or forced Stop", async ({ page }) => {
+  const { writes } = await fixture(page)
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  await choice.selectOption("b.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
+  const toggle = page.getByRole("switch", { name: "Performance review", exact: true })
+  await expect(toggle).toBeEnabled()
+  let attempts = 0
+  let reads = 0
+  let releaseRead!: () => void
+  const heldRead = new Promise<void>(resolve => { releaseRead = resolve })
+  await page.route("**/api/maintenance/sessions", async route => {
+    if (route.request().method() === "PUT") {
+      attempts++
+      return route.fulfill({ status: 409, json: { error: "Maintenance changed; refresh before retrying" } })
+    }
+    if (attempts) { reads++; await heldRead }
+    return route.fallback()
+  })
+  await toggle.click()
+  await expect.poll(() => reads, { timeout: 10000 }).toBeGreaterThan(0)
+  await expect(choice).toBeDisabled()
+  await expect(toggle).toBeDisabled()
+  releaseRead()
+  await expect(choice).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByText(/Operation outcome unknown/)).toHaveCount(0)
+  expect(attempts).toBe(1)
+  expect(writes).toHaveLength(1)
+})
+
+test("a failed poll blocks enabling a stale binding until the changed binding is read", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") })
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"))
+  const { writes, session } = await fixture(page)
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("a.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: a.md" }).click()
+  const toggle = page.getByRole("switch", { name: "Performance review", exact: true })
+  await expect(toggle).toBeEnabled()
+  let reads = 0
+  await page.route("**/api/maintenance/sessions", route => {
+    if (route.request().method() !== "GET") return route.fallback()
+    if (++reads === 1) return route.fulfill({ status: 503, json: { error: "Poll unavailable" } })
+    return route.fallback()
+  })
+  Object.assign(session()!, { name: "b.md", revision: "r-b.md", version: 2 })
+  await page.clock.runFor(5000)
+  await expect(page.getByRole("alert")).toContainText("Displayed state may be stale")
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("a.md")
+  await expect(toggle).toBeDisabled()
+  await toggle.evaluate((input: HTMLInputElement) => input.click())
+  expect(writes).toHaveLength(1)
+  await page.clock.runFor(5000)
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("b.md")
+  await expect(toggle).toBeEnabled()
+  expect(writes).toHaveLength(1) // fresh state does not replay an enable
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  expect(writes[1]).toMatchObject({ version: 2, name: "b.md", revision: "r-b.md", performance_review: true })
+})
+
+test("timed-out enable stays uncertain across reload and only a successful version-checked Stop reconciles", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") })
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"))
+  const { writes, session } = await fixture(page)
+  const open = page.getByRole("button", { name: "Performance", exact: true })
+  await open.click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
+  const toggle = page.getByRole("switch", { name: "Performance review", exact: true })
+  const stop = page.getByRole("button", { name: "Stop both reviews" })
+  const unknown = page.getByText(/Operation outcome unknown/)
+  const held: Route[] = []
+  await page.route("**/api/maintenance/sessions", route => {
+    if (route.request().method() !== "PUT" || !route.request().postDataJSON().performance_review) return route.fallback()
+    held.push(route) // server committed, but the browser never received the response
+    Object.assign(session()!, { version: 2, performance_review: true, status: "waiting" })
+  })
+  await toggle.click()
+  await expect.poll(() => held.length).toBe(1)
+  await page.getByRole("button", { name: "Close Performance" }).click()
+  await open.click()
+  await expect(page.getByText("Waiting for the pending maintenance response…", { exact: true })).toBeVisible()
+  expect(held).toHaveLength(1)
+  await page.clock.runFor(30000)
+  await expect(unknown).toBeVisible()
+  await expect(toggle).toBeChecked()
+  await expect(toggle).toBeDisabled()
+  await page.reload()
+  await open.click()
+  await expect(unknown).toBeVisible()
+  await expect(stop).toBeEnabled()
+  session()!.version = 3 // another client moved the version after readback
+  await stop.click()
+  await expect(page.getByRole("alert")).toContainText("Stale version")
+  await expect(unknown).toBeVisible()
+  await expect(stop).toBeEnabled()
+  await stop.click()
+  await expect(unknown).toHaveCount(0)
+  await expect(toggle).not.toBeChecked()
+  expect(held).toHaveLength(1)
+  expect(writes.slice(1)).toMatchObject([
+    { version: 2, name: "b.md", bug_review: false, performance_review: false },
+    { version: 3, name: "b.md", bug_review: false, performance_review: false },
+  ])
+})
+
+test("a hung selection times out and can be replaced without submitting a bind", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") })
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"))
+  const { writes, releaseB, observed } = await fixture(page, { holdB: true })
+  await page.getByRole("button", { name: "Performance", exact: true }).click()
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  await choice.selectOption("b.md")
+  await expect.poll(() => observed.requestedB).toBe(true)
+  await page.clock.runFor(30000)
+  await expect(page.getByRole("alert")).toContainText("Saved selection timed out")
+  await expect(page.getByRole("button", { name: "Bind selected saved spec", exact: true })).toBeDisabled()
+  await choice.selectOption("c.md")
+  releaseB()
+  await expect(page.getByRole("button", { name: "Bind selected saved spec: c.md" })).toBeEnabled()
+  expect(writes).toHaveLength(0)
+})
+
+test("a definitive bind rejection after panel close does not lock Performance on reopen", async ({ page }) => {
+  const { writes } = await fixture(page)
+  const opener = page.getByRole("button", { name: "Performance", exact: true })
+  const choice = page.getByLabel("Spec to maintain", { exact: true })
+  const held = new Promise<import("@playwright/test").Route>(resolve => {
+    void page.route("**/api/maintenance/sessions", route => {
+      if (route.request().method() === "PUT") resolve(route)
+      else return route.fallback()
+    })
+  })
+  await opener.click()
+  await choice.selectOption("a.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: a.md" }).click()
+  const request = await held
+  await page.getByRole("button", { name: "Close Performance" }).click()
+  await expect(choice).not.toBeAttached()
+  const finished = page.waitForEvent("requestfinished", r => r === request.request())
+  await request.fulfill({ status: 409, json: { error: "Saved revision changed" } })
+  await finished
+  await opener.click()
+  await expect(page.getByLabel("Bound maintenance spec")).toHaveText("Not bound")
+  await expect(choice).toBeEnabled()
+  expect(writes).toHaveLength(0)
+})
+
+test("pending bind, enable and disable settle across Performance remounts without retry", async ({ page }) => {
+  const { writes, releaseWrites } = await fixture(page, { holdWrites: true })
+  const opener = page.getByRole("button", { name: "Performance", exact: true })
+  const close = page.getByRole("button", { name: "Close Performance" })
+  const bound = page.getByLabel("Bound maintenance spec")
+  const toggle = page.getByRole("switch", { name: "Performance review", exact: true })
+  await opener.click()
+  await page.getByLabel("Spec to maintain", { exact: true }).selectOption("b.md")
+  await page.getByRole("button", { name: "Bind selected saved spec: b.md" }).click()
+  await expect.poll(() => releaseWrites.length).toBe(1)
+  await close.click()
+  await opener.click()
+  await expect(page.getByText("Waiting for the pending maintenance response…", { exact: true })).toBeVisible()
+  releaseWrites[0]()
+  await expect(bound).toHaveText("b.md")
+  await expect(toggle).not.toBeChecked()
+
+  for (const [index, enabled] of [true, false].entries()) {
+    await expect(toggle).toBeEnabled()
+    await toggle.evaluate((button: HTMLInputElement) => { button.click(); button.click() })
+    await expect.poll(() => releaseWrites.length).toBe(index + 2)
+    await expect(toggle).toBeDisabled()
+    const finished = page.waitForEvent("requestfinished", request => request.method() === "PUT" && request.url().endsWith("/maintenance/sessions"))
+    await close.click()
+    releaseWrites[index + 1]()
+    await finished
+    await opener.click()
+    await expect(toggle).toBeEnabled()
+    await expect(toggle).toBeChecked({ checked: enabled })
+    expect(writes[index + 1]).toMatchObject({ name: "b.md", revision: "r-b.md", version: index + 1, performance_review: enabled, rebind: false })
+  }
+  expect(writes).toHaveLength(3)
+})
 
 test("a definitively rejected initial bind does not strand an unbound panel", async ({ page }) => {
   const { writes } = await fixture(page)

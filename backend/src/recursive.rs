@@ -231,7 +231,17 @@ pub(super) fn repository_revision(url: &str, base: &str) -> String {
     handoff::digest(&format!("{url}@{base}"))
 }
 
-pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Result<Json<Value>> {
+// Only the application can attest that a gateway failure occurred before
+// admission. A generic 502 may come from intermediaries after the write.
+fn draft_source_unavailable(error: String) -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({"error": error, "code": "recursive_draft_source_unavailable"})),
+    )
+        .into_response()
+}
+
+pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Result<Response> {
     recovery::valid_id(&r.id)?;
     validate_review(&r)?;
     let remote = app
@@ -241,19 +251,20 @@ pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Resul
     let (name, revision, repository_url, base) = match (r.name, r.revision, r.repository_url) {
         (None, None, Some(url)) => {
             let url = repository_url(&url)?;
-            let base = remote
-                .github_source(&url, None)
-                .await
-                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+            let base = match remote.github_source(&url, None).await {
+                Ok(base) => base,
+                Err(e) => return Ok(draft_source_unavailable(e)),
+            };
             let name = format!("performance-github-{}", handoff::digest(&url));
             (name, repository_revision(&url, &base), Some(url), base)
         }
         (Some(name), Some(revision), None) => {
             super::validate(&name)?;
-            let base = remote
-                .task_read("base", None)
-                .await
-                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?["base"]
+            let source = match remote.task_read("base", None).await {
+                Ok(source) => source,
+                Err(e) => return Ok(draft_source_unavailable(e)),
+            };
+            let base = source["base"]
                 .as_str()
                 .ok_or_else(|| invalid("Source base unavailable"))?
                 .to_owned();
@@ -390,9 +401,12 @@ pub(super) async fn draft(State(app): State<App>, Json(r): Json<Draft>) -> Resul
         s.batch = Some(b);
         s.status = "draft".into();
         s.reason = "Review one batch: ten cycles or sixty minutes; local task commits only. No push or source-branch mutation.".into();
-        maintenance::persist(&app, &mut s)?;
+        maintenance::persist(&app, &mut s).map_err(maintenance::outcome_unknown)?;
     }
-    maintenance::get(State(app)).await
+    maintenance::get(State(app))
+        .await
+        .map(IntoResponse::into_response)
+        .map_err(maintenance::outcome_unknown)
 }
 fn validate_review(r: &Draft) -> Result<()> {
     if r.scope.is_empty()

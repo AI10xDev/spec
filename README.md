@@ -32,6 +32,7 @@ handoff or stop the linked Integrator once started. See
 | --- | --- |
 | Try the editor and save task descriptions | [Install and open Spec](#install-and-open-spec). No AI account or remote server needed. |
 | Have an AI work on my project | Try the editor first, then [enable coding runs](#optional-enable-coding-runs). This requires a separately prepared development server. |
+| Run a bounded follow-up review | Open **Performance** and review a [recursive batch](docs/RECURSIVE_MAINTENANCE.md). The [saved-spec maintenance switches](docs/MAINTENANCE.md) are separate, and neither flow authorizes publication. |
 | Share instructions with local computeruse | Configure the opt-in [shared-file bridge](docs/COMPUTERUSE.md), then use the editor's Computeruse toggle. |
 | Write clearer tasks | Use the [everyday examples](#everyday-examples). |
 | Understand every setting | Read [Installation](docs/INSTALLATION.md) and the [configuration reference](REFERENCE.md#configuration). |

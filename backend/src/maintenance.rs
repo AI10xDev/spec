@@ -453,6 +453,19 @@ pub(super) async fn get(State(app): State<App>) -> Result<Json<serde_json::Value
     })))
 }
 
+// Persistence may already have renamed the record. Once attempted, errors
+// must not masquerade as definitive pre-admission rejections.
+pub(super) fn outcome_unknown(error: Error) -> Error {
+    if error.0.is_client_error() {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Maintenance update outcome requires readback".into(),
+        )
+    } else {
+        error
+    }
+}
+
 pub(super) async fn update(
     State(app): State<App>,
     Json(input): Json<Update>,
@@ -609,9 +622,9 @@ pub(super) async fn update(
             s.failures = 0;
         }
         // Revocation is durable before cancellation IO or any next admission.
-        persist(&app, &mut s)?;
+        persist(&app, &mut s).map_err(outcome_unknown)?;
         for id in &ids {
-            handoff::revoke(&app, id, "maintenance_stop")?;
+            handoff::revoke(&app, id, "maintenance_stop").map_err(outcome_unknown)?;
         }
         ids
     };
@@ -621,7 +634,7 @@ pub(super) async fn update(
             let _ = cancel(State(app.clone()), Path(id)).await;
         }
     }
-    get(State(app.clone())).await
+    get(State(app)).await.map_err(outcome_unknown)
 }
 
 fn instructions(mode: &str, spec: &str) -> String {

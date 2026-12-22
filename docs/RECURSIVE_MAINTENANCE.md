@@ -36,7 +36,10 @@ saved-spec draft; save, close and reopen to capture the new revision.
 
 Opening/closing only reads state; neither launches nor approves work. Existing legacy
 maintenance remains separately available. Its review switches cannot authorize or
-renew recursive batches. Ordinary general chat remains read-only and unchanged.
+renew recursive batches. An unresolved legacy mutation blocks new recursive writes;
+an unresolved recursive mutation blocks legacy updates. Exact-ID recursive
+cancellation is the recovery action for a pending recursive write, not a legacy Stop
+or approval. Ordinary general chat remains read-only and unchanged.
 
 ## Approve one exact batch
 
@@ -154,7 +157,12 @@ It remains available while a draft response is hung, even before a server sessio
 exists. A late draft with that ID cannot create a batch. Admission and restart recovery
 also check the tombstone if a crash happened before the session revocation checkpoint.
 Scope-changing feedback and session revocation are persisted in one checkpoint. Responses have 30-second UI
-deadlines; expiry is not server cancellation. Late responses cannot overwrite Cancel.
+deadlines; expiry is not server cancellation. The browser tab settles the response
+even if the Performance panel is closed. Late responses cannot overwrite Cancel.
+An unclassified HTTP 502 also leaves the draft outcome unknown: cancel the exact
+pending ID instead of submitting a new draft. A 502 with the app's
+`recursive_draft_source_unavailable` code means source lookup failed before
+admission; in that case a new explicit draft is safe.
 The same-tab pending ID is retained across reload when browser storage is available;
 if storage is unavailable, pending-ID recovery across reload is not guaranteed.
 

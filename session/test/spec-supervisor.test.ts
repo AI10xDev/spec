@@ -590,6 +590,25 @@ function peer(
 }
 
 describe("spec supervisor orchestration", () => {
+  test.each([
+    ["ses_invalid/path", "Invalid supervisor session ID"],
+    ["ses_existing", "Supervisor and executing sessions must be distinct"],
+  ])("rejects invalid supervisor identity %s before transport work", async (supervisorSessionID, error) => {
+    const server = peer()
+    await expect(server.run({ builderSessionID: "ses_existing", supervisorSessionID })).rejects.toThrow(error)
+    expect(server.calls).toEqual([])
+    expect(server.output).toEqual([])
+  })
+
+  test("a fresh coordinator gets a new advisory identity even when resuming the same executing session", async () => {
+    const builderSessionID = "ses_existing"
+    const first = await peer().run({ builderSessionID })
+    const second = await peer().run({ builderSessionID })
+    expect(first.builderSessionID).toBe(builderSessionID)
+    expect(second.builderSessionID).toBe(builderSessionID)
+    expect(new Set([builderSessionID, first.supervisorSessionID, second.supervisorSessionID]).size).toBe(3)
+  })
+
   test("default builder can edit preliminary tests and experiment, but hands off before integration", async () => {
     const server = peer({ onlyModel: astra })
     expect(await server.run()).toMatchObject({ version: 1, stage: "builder", report })
@@ -1286,6 +1305,7 @@ describe("hierarchical session rollover", () => {
       const result = await server.run({
         stage, handoff, policy: rolloverPolicy,
         builderSessionID: "ses_ExistingSweep",
+        supervisorSessionID: "ses_AdvisorySweep",
         snapshot: "Immutable feature requirements",
         feedback: "Clarify one acceptance check.",
         instructions: "Prior-output review is required before planning:\nScan transcripts from previous runs.\n\nBuild sweep memory report:\nReport what was checked.",
@@ -1296,8 +1316,11 @@ describe("hierarchical session rollover", () => {
       expect(root).toBe("ses_ExistingSweep")
       expect(result).toMatchObject({
         stage, report, builderSessionID: grandchild, builderTokens: 63, supervisorTokens: 200011,
+        supervisorSessionID: "ses_AdvisorySweep",
         usage: "reported-step-settlements",
       })
+      expect(server.executionIDs).not.toContain(result.supervisorSessionID)
+      expect(server.calls.filter(({ route }) => route === `/api/session/${result.supervisorSessionID}/prompt`)).toHaveLength(1)
       expect(result.rollovers).toEqual([
         { parentSessionID: root!, sessionID: child!, depth: 1, reason: "token-budget", parentReportedTokens: 21 },
         { parentSessionID: child!, sessionID: grandchild!, depth: 2, reason: "token-budget", parentReportedTokens: 21 },
@@ -1908,6 +1931,8 @@ describe("policy and private session handoff", () => {
     expect(env.SPEC_BUILD_ORIGINAL_SNAPSHOT_FILE).toBeUndefined()
     expect(env.SPEC_BUILD_NO_ROLLOVER).toBeUndefined()
     expect(env.SPEC_BUILD_RECURSIVE).toBeUndefined()
+    expect(env.SPEC_RESPONSES_SUPERVISOR_SESSION).toBeUndefined()
+    expect(env.SPEC_RESPONSES_SUPERVISOR_AGENT).toBeUndefined()
     expect(env.SPEC_BUILD_SUPERVISED).toBe("1")
     expect(env.OPENCODE_CONFIG_DIR).toBe("/private/config")
   })
@@ -2074,10 +2099,12 @@ const record = ${JSON.stringify(record)};
 const config = process.env.OPENCODE_CONFIG_DIR;
 const entries = await Array.fromAsync(new Bun.Glob("agents/*.md").scan({ cwd: config }));
 await Bun.write(record, JSON.stringify({
-  config, agents: await Promise.all(entries.map(async entry => JSON.parse((await Bun.file(config + "/" + entry).text()).split("\\n")[1]))),
+  config, entries, agents: await Promise.all(entries.map(async entry => JSON.parse((await Bun.file(config + "/" + entry).text()).split("\\n")[1]))),
   autoPermission: process.env.OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS ?? null,
   autoQuestion: process.env.OPENCODE_QUESTION_AUTO_RECOMMEND ?? null,
   supervised: process.env.SPEC_BUILD_SUPERVISED,
+  supervisorSession: process.env.SPEC_RESPONSES_SUPERVISOR_SESSION,
+  supervisorAgent: process.env.SPEC_RESPONSES_SUPERVISOR_AGENT,
   hook: process.env.SPEC_BUILD_SESSION_FILE ?? null
 }));
 process.on("SIGTERM", async () => { await Bun.write(record + ".stopped", "yes"); process.exit(0); });
@@ -2104,6 +2131,8 @@ console.log("opencode server listening on http://127.0.0.1:" + server.port);
         XDG_STATE_HOME: path.join(directory, "state"),
         OPENCODE_PERMISSION_AUTO_ALLOW_ALWAYS: "1",
         OPENCODE_QUESTION_AUTO_RECOMMEND: "1",
+        SPEC_RESPONSES_SUPERVISOR_SESSION: "ses_inherited",
+        SPEC_RESPONSES_SUPERVISOR_AGENT: "inherited-agent",
         SPEC_BUILD_SESSION_FILE: path.join(directory, "session"),
         SPEC_BUILD_STAGE: stage,
         SPEC_BUILD_HANDOFF_FILE: stage === "integrator" ? handoff : undefined,
@@ -2117,6 +2146,12 @@ console.log("opencode server listening on http://127.0.0.1:" + server.port);
     expect(await Bun.file(path.join(directory, "result")).exists()).toBe(false)
     const observed = await Bun.file(record).json()
     expect(observed).toMatchObject({ autoPermission: null, autoQuestion: null, hook: null, supervised: "1" })
+    expect(observed.supervisorSession).toMatch(/^ses_[a-zA-Z0-9_-]+$/)
+    expect(observed.supervisorSession).not.toBe("ses_inherited")
+    expect(observed.supervisorAgent).toMatch(/^spec-supervisor_/)
+    const supervisorDocument = observed.entries.indexOf(`agents/${observed.supervisorAgent}.md`)
+    expect(supervisorDocument).toBeGreaterThanOrEqual(0)
+    expect(observed.agents[supervisorDocument].permissions).toEqual(permissions("supervisor"))
     expect(observed.agents).toHaveLength(2)
     expect(observed.agents).toContainEqual({ mode: "primary", model: `azure/${stage === "integrator" ? sol : astra}`, permissions: permissions("builder") })
     expect(observed.agents).toContainEqual({ mode: "primary", model: `azure/${astra}`, permissions: permissions("supervisor") })

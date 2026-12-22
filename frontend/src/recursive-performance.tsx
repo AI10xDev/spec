@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { ReactNode } from "react"
-import { maintenanceRequest } from "./maintenance-request"
+import { maintenanceRequest, maintenanceWrite, recursiveWrite } from "./maintenance-request"
 import "./recursive-performance.css"
 import type { MaintenanceView } from "./performance-placeholder"
 export type FocusedSpec = { name: string; revision: string | null; dirty: boolean; nonempty: boolean }
@@ -14,9 +14,6 @@ export type RecursiveBatch = {
   cycle_history?: { id: string; number: number; outcome: "settled" | "stopped" }[]
 }
 type Api = <T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>
-const key = "spec.recursive.pending.v1"
-function pending() { try { return sessionStorage.getItem(key) ?? "" } catch { return "" } }
-function remember(id: string) { try { if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key) } catch { /* no credential or text storage */ } }
 function uuid() {
   const a = crypto.getRandomValues(new Uint8Array(16)); a[6] = (a[6] & 15) | 64; a[8] = (a[8] & 63) | 128
   const h = [...a].map(x => x.toString(16).padStart(2, "0")).join("")
@@ -31,34 +28,36 @@ export function RecursivePerformance({ api, view, focused, unsavedNames, readErr
   const [scope, setScope] = useState(() => b?.scope.join("\n") ?? "Correctness and reliability\nMeasured performance and maintainability")
   const [author, setAuthor] = useState(b?.author_name ?? ""); const [email, setEmail] = useState(b?.author_email ?? "")
   const [message, setMessage] = useState(""); const [scopeChange, setScopeChange] = useState(false)
-  const [pendingId, setPending] = useState(pending); const [unknown, setUnknown] = useState(() => !!pending())
-  const [busy, setBusy] = useState(false); const [error, setError] = useState("")
-  const seq = useRef(0); const live = useRef(true); const locked = useRef(false)
-  useEffect(() => { live.current = true; return () => { live.current = false; seq.current++ } }, [])
+  const { active, marker: pendingId } = useSyncExternalStore(recursiveWrite.subscribe, recursiveWrite.getSnapshot, recursiveWrite.getSnapshot)
+  const busy = !!active; const unknown = !!pendingId && !busy
+  const [error, setError] = useState("")
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const saved = b && !repository ? { name: s!.name, revision: s!.revision } : null
   const draftSpec = captured ?? saved
   const draftDirty = !!captured?.dirty || !!draftSpec && unsavedNames.includes(draftSpec.name)
   const approveDirty = !!saved && (unsavedNames.includes(saved.name) || captured?.name === saved.name && captured.dirty)
   async function send(action: string, body: unknown, id: string, cancelling = false) {
-    if (locked.current && !cancelling) return
-    const n = ++seq.current; locked.current = true; setBusy(true); setError("")
-    setPending(id); remember(id)
+    const legacy = maintenanceWrite.getSnapshot()
+    if (legacy.active || (!cancelling && (legacyLocked || legacy.marker || recursiveWrite.getSnapshot().marker))) return
+    const operation = recursiveWrite.begin(id, cancelling)
+    if (!operation) return
+    setError("")
+    let confirmed = false
     try {
       const next = await maintenanceRequest(signal => api<MaintenanceView>(`/maintenance/recursive/${action}`, body, "POST", signal))
-      if (live.current && n === seq.current) { onView(next); setUnknown(false); setPending(""); remember(""); if (action === "feedback") setMessage("") }
+      confirmed = true
+      if (live.current && recursiveWrite.isCurrent(operation)) { onView(next); if (action === "feedback") setMessage("") }
     } catch (e) {
-      if (live.current && n === seq.current) {
-        const status = (e as { status?: number })?.status
-        // These draft rejections happen before a batch can be written. A timed
-        // out/disconnected request still requires the exact-ID cancellation.
-        if (action === "draft" && (status === 400 || status === 409 || status === 502)) {
-          setPending(""); remember(""); setUnknown(false); setError(String(e))
-        } else {
-          setUnknown(true); setError(`${String(e)}. Outcome unconfirmed; do not retry. Cancel this exact batch, or inspect its state.`)
-        }
+      const failure = e as { status?: number; code?: string } | null
+      // A generic gateway response is not proof of a pre-admission rejection.
+      confirmed = action === "draft" && (failure?.status === 400 || failure?.status === 409 ||
+        (failure?.status === 502 && failure.code === "recursive_draft_source_unavailable"))
+      if (live.current && recursiveWrite.isCurrent(operation)) {
+        setError(confirmed ? String(e) : `${String(e)}. Outcome unconfirmed; do not retry. Cancel this exact batch, or inspect its state.`)
       }
     }
-    finally { if (live.current && n === seq.current) { locked.current = false; setBusy(false) } }
+    finally { recursiveWrite.settle(operation, confirmed) }
   }
   const validTarget = target === "repository" ? !!url.trim() : !!draftSpec?.revision && !draftDirty && (!captured || captured.nonempty)
   const canDraft = !busy && !unknown && !legacyLocked && !s?.cycle && !s?.bug_review && !s?.performance_review && !!view.source && validTarget && !!author.trim() && email.includes("@")
@@ -71,7 +70,7 @@ export function RecursivePerformance({ api, view, focused, unsavedNames, readErr
     <h3>Recursive performance review</h3>
     <div className="maintenance-controls">
       <button type="button" disabled={!cancelId} onClick={() => cancelId && void send("cancel", { id: cancelId }, cancelId, true)}>Cancel recursive batch</button>
-      {b?.status === "draft" && <button type="button" disabled={busy || unknown || approveDirty} onClick={() => void send("approve", { id: b.id, version: s!.version }, b.id)}>Approve &amp; run</button>}
+      {b?.status === "draft" && <button type="button" disabled={busy || unknown || legacyLocked || approveDirty} onClick={() => void send("approve", { id: b.id, version: s!.version }, b.id)}>Approve &amp; run</button>}
     </div>
     {b && <p role="status" aria-label="Batch progress">Batch: {b.status} · {b.completed}/{b.reserved} cycles settled/reserved · clean sweeps {b.clean_sweeps}/2 · {b.deadline ? `deadline ${new Date(b.deadline * 1000).toLocaleString()}` : "not approved"}<br />Base: <code>{b.binding.task.base}</code><br />Task HEAD: <code>{b.head}</code></p>}
     {b && s?.reason && <p>{s.reason}</p>}
@@ -115,7 +114,7 @@ export function RecursivePerformance({ api, view, focused, unsavedNames, readErr
       <ol aria-live="polite">{b.feedback.map(m => <li key={m.id}>{m.text} — {m.consumed ? "included in cycle context" : "persisted; awaiting boundary"}</li>)}</ol>
       <label>Feedback<textarea aria-label="Recursive feedback" value={message} onChange={e => setMessage(e.target.value)} maxLength={2048} rows={2} /></label>
       <label><input type="checkbox" checked={scopeChange} onChange={e=>setScopeChange(e.target.checked)} /> Changes scope — cancel admission</label>
-      <button type="button" disabled={busy || unknown || !message.trim()} onClick={() => void send("feedback", { id:b.id, version:s!.version, message_id:uuid(), text:message, scope_change:scopeChange }, b.id)}>Send feedback</button>
+      <button type="button" disabled={busy || unknown || legacyLocked || !message.trim()} onClick={() => void send("feedback", { id:b.id, version:s!.version, message_id:uuid(), text:message, scope_change:scopeChange }, b.id)}>Send feedback</button>
       <details><summary>Evidence ledger — unverified agent claims</summary>
         <ul>{b.coverage.map(c=><li key={c.area}>{c.area}: {c.complete ? "complete" : "pending"}<pre>{c.evidence.join("\n")}</pre></li>)}</ul>
         <ul>{b.hypotheses.map(h=><li key={h.id}>{h.id} · {h.severity} · {h.disposition}: {h.claim}<pre>{h.evidence.join("\n")}</pre></li>)}</ul>

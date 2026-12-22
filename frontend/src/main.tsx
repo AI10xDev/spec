@@ -185,10 +185,13 @@ function App() {
       })
       if (!response.ok) {
         const text = await response.text()
-        const message = (() => {
-          try { return (JSON.parse(text) as { error?: string }).error ?? text } catch { return text }
+        const detail = (() => {
+          try { return JSON.parse(text) as { error?: unknown; code?: unknown } | null } catch { return null }
         })()
-        throw Object.assign(new Error(message || `HTTP ${response.status}`), { status: response.status })
+        const message = typeof detail?.error === "string" ? detail.error : text
+        throw Object.assign(new Error(message || `HTTP ${response.status}`), {
+          status: response.status, code: typeof detail?.code === "string" ? detail.code : undefined,
+        })
       }
       const result = await response.json()
       if (typeof result?.queue_error === "string") setError(`Stop requested, but queued build revocation could not be confirmed: ${result.queue_error}. Check the saved build queue before leaving.`)
