@@ -31,6 +31,7 @@ handoff or stop the linked Integrator once started. See
 | I want to... | Start here |
 | --- | --- |
 | Try the editor and save task descriptions | [Install and open Spec](#install-and-open-spec). No AI account or remote server needed. |
+| Connect the Chrome client to Spec over WSS | Run the opt-in [local WebSocket gateway](gateway/README.md) alongside the Rust server. |
 | Have an AI work on my project | Try the editor first, then [enable coding runs](#optional-enable-coding-runs). This requires a separately prepared development server. |
 | Share instructions with local computeruse | Configure the opt-in [shared-file bridge](docs/COMPUTERUSE.md), then use the editor's Computeruse toggle. |
 | Write clearer tasks | Use the [everyday examples](#everyday-examples). |
