@@ -33,7 +33,7 @@ REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 64 * 1024
 ANSWER_LIMIT = 16 * 1024
 LEGACY_MODEL = "gpt-6-astra"
-CURRENT_MODEL = "gpt-6.2-astra"
+SUPPORTED_MODELS = ("gpt-6.3-astra", "gpt-6.2-astra", LEGACY_MODEL)
 ERROR = "Remote chat provider unavailable"
 V1_KEYS = set("logLevel server command reference snapshot plugin autoshare "
               "disabled_providers enabled_providers small_model mode agent provider "
@@ -461,14 +461,15 @@ def configuration():
     require(not os.environ.get("OPENCODE_MODELS_PATH") and not os.environ.get("OPENCODE_MODELS_URL"))
     files = Files()
     documents = [azure_document(files.config(path)) for path in config_paths()]
-    # Use the highest-precedence explicit Azure Astra entry (6.2 wins within
-    # one document). Preserve the legacy catalog default without an entry.
+    # Use the highest-precedence explicit Azure Astra entry (newest supported
+    # model wins within one document). Preserve the legacy catalog default otherwise.
     # Do not fall back if the selected model later fails routing validation.
     model_id = LEGACY_MODEL
     for provider, _ in reversed(documents):
         models = provider.get("models", {})
-        if CURRENT_MODEL in models or LEGACY_MODEL in models:
-            model_id = CURRENT_MODEL if CURRENT_MODEL in models else LEGACY_MODEL
+        selected = next((model for model in SUPPORTED_MODELS if model in models), None)
+        if selected is not None:
+            model_id = selected
             break
     # Standard Azure catalog defaults. AzurePlugin runs BEFORE config-provider.
     provider_api = {"type": "aisdk", "package": "@ai-sdk/azure"}

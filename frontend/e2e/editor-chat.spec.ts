@@ -210,7 +210,7 @@ test("unavailable remote chat directs setup to the build host without a session 
   const chat = await openChat(page)
   const warning = chat.getByText(/AI chat is not configured/)
   await expect(warning).toContainText("remote chat is not configured")
-  await expect(warning).toContainText("build host's Azure configuration for azure/gpt-6.2-astra (or legacy azure/gpt-6-astra)")
+  await expect(warning).toContainText("build host's Azure configuration for azure/gpt-6.3-astra, azure/gpt-6.2-astra, or legacy azure/gpt-6-astra")
   await expect(warning).toContainText("no session ID is needed")
   await expect(warning).toContainText("return to this window to refresh chat availability")
   await expect(warning).toContainText("Remote failures do not fall back to local AI")

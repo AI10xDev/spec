@@ -133,7 +133,10 @@ async fn exchange(remote: &Remote, payload: Option<Vec<u8>>) -> Result<Reply> {
         let reply: Reply = serde_json::from_slice(&out).map_err(|_| unavailable())?;
         if reply.version != 1
             || reply.provider != "azure"
-            || !matches!(reply.model.as_str(), "gpt-6.2-astra" | "gpt-6-astra")
+            || !matches!(
+                reply.model.as_str(),
+                "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6-astra"
+            )
             || !reply.available
         {
             return Err(unavailable());

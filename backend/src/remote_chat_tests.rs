@@ -210,19 +210,22 @@ async fn remote_chat_preserves_context_truncation_and_escaped_answer_budget() {
 }
 
 #[tokio::test]
-async fn remote_chat_accepts_current_astra_probe_and_answer() {
-    let (root, state) = fixture();
-    let mut wire = identity();
-    wire["model"] = json!("gpt-6.2-astra");
-    fs::write(root.path().join("probe.json"), wire.to_string()).unwrap();
-    wire["answer"] = json!("Current Astra answer");
-    fs::write(root.path().join("answer.json"), wire.to_string()).unwrap();
-    let config = response_json(request(state.clone(), "GET", "/api/config", Value::Null).await).await;
-    assert_eq!(config["chat"], true);
-    let answer = request(state, "POST", "/api/chat", input()).await;
-    assert_eq!(answer.status(), StatusCode::OK);
-    assert_eq!(response_json(answer).await["answer"], "Current Astra answer");
-    assert_eq!(calls(root.path()), "PA");
+async fn remote_chat_accepts_supported_astra_probes_and_answers() {
+    for model in ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"] {
+        let (root, state) = fixture();
+        let mut wire = identity();
+        wire["model"] = json!(model);
+        fs::write(root.path().join("probe.json"), wire.to_string()).unwrap();
+        wire["answer"] = json!("Astra answer");
+        fs::write(root.path().join("answer.json"), wire.to_string()).unwrap();
+        let config =
+            response_json(request(state.clone(), "GET", "/api/config", Value::Null).await).await;
+        assert_eq!(config["chat"], true, "{model}");
+        let answer = request(state, "POST", "/api/chat", input()).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{model}");
+        assert_eq!(response_json(answer).await["answer"], "Astra answer");
+        assert_eq!(calls(root.path()), "PA");
+    }
 }
 
 #[tokio::test]
@@ -426,6 +429,7 @@ async fn remote_chat_rejects_malformed_and_oversized_protocol_with_static_errors
         ("version", json!(true)),
         ("provider", json!("openai")),
         ("model", json!("other")),
+        ("model", json!("gpt-6.3-astra-preview")),
         ("available", json!(false)),
         ("available", json!("true")),
         ("answer", json!("")),
@@ -492,6 +496,7 @@ async fn remote_chat_probe_is_strict_and_caches_by_all_remote_identity_fields() 
         ("answer", json!("unexpected")),
         ("extra", json!(true)),
         ("provider", json!("other")),
+        ("model", json!("gpt-6.3-astra-preview")),
         ("available", json!(false)),
     ] {
         let mut wire = identity();

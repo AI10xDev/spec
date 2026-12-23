@@ -24,7 +24,7 @@ test("remote session chat answers from the selected file and retains the draft o
     await writeFile(path.join(execution, "opencode.json"), JSON.stringify({
       providers: { azure: {
         request: { body: { resourceName: "fixture-resource", apiKey: "synthetic-fixture-key" } },
-        models: { "gpt-6.2-astra": { api: { id: "fixture-deployment" } } },
+        models: { "gpt-6.3-astra": { api: { id: "fixture-deployment" } } },
       } },
     }))
     const ssh = path.join(root, "ssh-fixture")

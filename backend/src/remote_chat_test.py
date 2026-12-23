@@ -714,7 +714,14 @@ class RemoteChatTest(unittest.TestCase):
         self.assertEqual((probe_code, probe_stderr), (0, ""))
         self.assertEqual(json.loads(probe_stdout), identity)
 
-    def test_answer_routes_to_current_astra_deployment(self):
+    def test_answer_routes_to_gpt_6_3_astra_deployment(self):
+        for model_config, deployment in (({}, "gpt-6.3-astra"),
+                                         ({"api": {"id": "fixture-deployment"}}, "fixture-deployment")):
+            with self.subTest(deployment=deployment):
+                self.write({"providers": {"azure": {"models": {"gpt-6.3-astra": model_config}}}})
+                self.assert_answer_route("gpt-6.3-astra", deployment)
+
+    def test_answer_routes_to_gpt_6_2_astra_deployment(self):
         self.write({"providers": {"azure": {"models": {
             "gpt-6.2-astra": {"api": {"id": "current-deployment"}}}}}})
         self.assert_answer_route("gpt-6.2-astra", "current-deployment")
@@ -724,11 +731,16 @@ class RemoteChatTest(unittest.TestCase):
             "gpt-6-astra": {"id": "legacy-deployment"}}}}})
         self.assert_answer_route("gpt-6-astra", "legacy-deployment")
 
-    def test_answer_prefers_workspace_model_then_current_model_within_a_layer(self):
+    def test_answer_prefers_workspace_model_then_newest_model_within_a_layer(self):
         self.write({"providers": {"azure": {"models": {
             "gpt-6.2-astra": {"api": {"id": "global-current"}},
             "gpt-6-astra": {"api": {"id": "global-legacy"}}}}}})
         self.assert_answer_route("gpt-6.2-astra", "global-current")
+        self.write({"providers": {"azure": {"models": {
+            "gpt-6-astra": {"api": {"id": "global-legacy"}},
+            "gpt-6.2-astra": {"api": {"id": "global-current"}},
+            "gpt-6.3-astra": {"api": {"id": "global-newest"}}}}}})
+        self.assert_answer_route("gpt-6.3-astra", "global-newest")
         workspace_config = self.workspace / ".opencode/opencode.json"
         self.write({"providers": {"azure": {"models": {
             "gpt-6-astra": {"api": {"id": "workspace-legacy"}}}}}}, workspace_config)
@@ -745,6 +757,16 @@ class RemoteChatTest(unittest.TestCase):
             self.assert_unavailable(self.run_main())
             self.assert_unavailable(self.run_main("answer", json.dumps(request()).encode()))
             transport.assert_not_called()
+
+    def test_invalid_or_disabled_gpt_6_3_route_does_not_fall_back(self):
+        for model_config in ({"disabled": True}, {"api": {"id": "bad/alias"}}):
+            with self.subTest(model_config=model_config):
+                self.write({"providers": {"azure": {"models": {
+                    "gpt-6-astra": {}, "gpt-6.2-astra": {}, "gpt-6.3-astra": model_config}}}})
+                with mock.patch.object(urllib.request, "build_opener") as transport:
+                    self.assert_unavailable(self.run_main())
+                    self.assert_unavailable(self.run_main("answer", json.dumps(request()).encode()))
+                    transport.assert_not_called()
 
     def test_no_redirect_for_all_standard_redirect_statuses(self):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), chat.NoRedirect())
