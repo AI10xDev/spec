@@ -7,6 +7,7 @@ import { conversationKey, sessionContext, unavailableOutput, type ChatApi, type 
 
 type Context = { spec: string; unsaved: boolean; source: string; updated: string } & SessionContext
 type Message = { role: "user" | "assistant"; content: string }
+export type AvailabilityCheck = "idle" | "checking" | "unavailable" | "failed"
 
 async function editorBuffer(name: string, signal: AbortSignal): Promise<Tab | null> {
   signal.throwIfAborted()
@@ -34,7 +35,7 @@ async function editorBuffer(name: string, signal: AbortSignal): Promise<Tab | nu
   })
 }
 
-export function Chat({ name, api, available, execution, realtime, azureRealtime, recheckAvailability }: { name: string; api: ChatApi; available: boolean; execution: boolean; realtime: boolean; azureRealtime: boolean; recheckAvailability?: boolean }) {
+export function Chat({ name, api, available, execution, realtime, azureRealtime, availabilityCheck = "idle", onCheckAvailability }: { name: string; api: ChatApi; available: boolean; execution: boolean; realtime: boolean; azureRealtime: boolean; availabilityCheck?: AvailabilityCheck; onCheckAvailability?: () => void }) {
   const [context, setContext] = useState<Context | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [question, setQuestion] = useState("")
@@ -51,6 +52,9 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime,
   const composer = useRef<HTMLTextAreaElement>(null)
   const polling = useRef<AbortController | null>(null)
   const submission = useRef<AbortController | null>(null)
+  const remoteUnavailable = execution && !available && !!onCheckAvailability
+  const canCheck = remoteUnavailable && !busy && !!question.trim()
+  const checking = availabilityCheck === "checking"
 
   async function refresh(fromLog: boolean, signal: AbortSignal, fallback = true): Promise<Context> {
     const tab = await editorBuffer(name, signal)
@@ -175,7 +179,7 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime,
         <details><summary>Inspect current context</summary><h2>Written spec</h2><pre>{context?.spec ?? "Loading..."}</pre><h2>Available output</h2><pre>{context?.output?.output ?? "No output supplied. You can still ask about the spec or general topics."}</pre></details>
       </section>
       {!available && <p className="hint">{execution
-        ? `AI chat is not configured. Without a saved Settings override, remote chat is not configured or is unavailable. Check the build host's Azure configuration for azure/gpt-6.3-astra, azure/gpt-6.2-astra, or legacy azure/gpt-6-astra and SSH access; no session ID is needed. After fixing the execution host, return to this window to refresh chat availability.${recheckAvailability ? " This window also rechecks availability periodically while visible." : ""} Remote failures do not fall back to local AI. Realtime voice is configured separately.`
+        ? `AI chat is not configured. Without a saved Settings override, remote chat is not configured or is unavailable. Check the build host's Azure configuration for azure/gpt-6.3-astra, azure/gpt-6.2-astra, or legacy azure/gpt-6-astra and SSH access; no session ID is needed. After fixing the execution host, return to this window to refresh chat availability.${onCheckAvailability ? " This window also rechecks availability periodically while visible." : ""} Remote failures do not fall back to local AI. Realtime voice is configured separately.`
         : "AI chat is not configured. The server automatically checks your local OpenCode provider and model; no session ID is needed. Choose a provider in workspace Settings or configure the server environment if none is available. Return to this window after saving settings to refresh chat availability. Realtime voice is configured separately."}</p>}
       <div ref={controller} className="chat-messages" role="log" aria-label="Conversation" aria-live="polite">
         {answerContext && <details className="chat-answer-context"><summary>Inspect last answer input</summary><p>Session: {answerContext.output?.id ?? (answerContext.kind === "unavailable" ? "Output unavailable / file only" : "Spec only")}{answerContext.output ? ` / ${answerContext.output.status}` : ""}. Checked at {answerContext.updated}. {answerContext.source}{answerContext.unsaved ? " / unsaved" : " / saved"}.</p><p>Snapshot before provider context limits. Later polling does not change this evidence.</p><h2>Written spec</h2><pre>{answerContext.spec}</pre><h2>Nohup output</h2><pre>{answerContext.output?.output ?? "No output supplied."}</pre></details>}
@@ -200,6 +204,7 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime,
       {truncated && <p className="hint">The last answer used partial context: up to the first 64 KiB of spec and last 64 KiB of available output.</p>}
       {(error || contextError) && <p className="error" role="alert">{error || contextError}</p>}
       <form className="chat-composer" onSubmit={(event) => void ask(event)}>
+        {remoteUnavailable && availabilityCheck !== "idle" && <p className="hint" role="status">{checking ? "Checking remote chat availability…" : availabilityCheck === "unavailable" ? "Remote chat is still unavailable. You can check again; your question was not sent." : "Could not check remote chat availability. Try again; your question was not sent."}</p>}
         <label htmlFor="question">Your question</label>
         <textarea ref={composer} id="question" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -207,7 +212,11 @@ export function Chat({ name, api, available, execution, realtime, azureRealtime,
             if (available && !event.repeat) event.currentTarget.form?.requestSubmit()
           }
         }} disabled={busy} placeholder="What does this output mean for my spec?" rows={3} />
-        <div><span>{available ? "Enter to send. Shift+Enter for a new line. Verify AI answers." : "You can draft a question, but sending is unavailable until chat is ready. Shift+Enter for a new line."}</span><button type="button" disabled={busy || !messages.length} onClick={() => { setMessages([]); setTruncated(false); setNotice(""); setAnswerContext(null) }}>Clear chat</button><button className="primary" disabled={busy || !available || !question.trim()}>Ask</button></div>
+        <div><span>{available ? "Enter to send. Shift+Enter for a new line. Verify AI answers." : "You can draft a question, but sending is unavailable until chat is ready. Shift+Enter for a new line."}</span><button type="button" disabled={busy || !messages.length} onClick={() => { setMessages([]); setTruncated(false); setNotice(""); setAnswerContext(null) }}>Clear chat</button>
+          {canCheck
+            ? <button key="check" type="button" className="primary" disabled={checking} onClick={onCheckAvailability}>{checking ? "Checking…" : "Check availability"}</button>
+            : <button key="ask" type="submit" className="primary" disabled={busy || !available || !question.trim()}>{busy ? "Sending…" : "Ask"}</button>}
+        </div>
       </form>
     </main>
   </div>

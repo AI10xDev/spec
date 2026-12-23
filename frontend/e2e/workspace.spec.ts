@@ -1458,14 +1458,20 @@ test.describe("session chat popup", () => {
     await expect(chat.getByRole("log").locator("article")).toHaveCount(4)
   })
 
-  test("missing chat configuration leaves context readable and Ask disabled", async ({ page, context }) => {
-    await context.route("**/api/config", (route) => route.fulfill({ json: { execution: true, completion: false } }))
+  test("missing chat configuration leaves context readable and allows drafting without sending", async ({ page, context }) => {
+    await context.route("**/api/config", (route) => route.fulfill({ json: { execution: true, completion: false, chat: false } }))
     const opened = page.waitForEvent("popup")
     await page.getByRole("button", { name: "Open session chat" }).click()
     const chat = await opened
     await expect(chat.getByText(/AI chat is not configured/)).toBeVisible()
-    await expect(chat.getByRole("textbox", { name: "Your question" })).toBeDisabled()
-    await expect(chat.getByRole("button", { name: "Ask", exact: true })).toBeDisabled()
+    const ask = chat.getByRole("button", { name: "Ask", exact: true })
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    await expect(ask).toBeDisabled()
+    await question.fill("Keep this question while chat is unavailable")
+    await expect(chat.getByRole("button", { name: "Check availability", exact: true })).toBeEnabled()
+    await expect(ask).toHaveCount(0)
+    await question.press("Enter")
+    await expect(question).toHaveValue("Keep this question while chat is unavailable")
     await chat.getByText("Inspect current context", { exact: true }).click()
     await expect(chat.getByRole("region", { name: "Chat context" }).locator("pre").first()).toHaveText(saved)
     expect(requests).toEqual([])

@@ -1,9 +1,9 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { dirty, openTab, reorderTab, savedTab } from "./tabs"
 import type { Document, Output as RunOutput, Tab } from "./tabs"
 import { Editor } from "./editor"
-import { Chat } from "./chat"
+import { Chat, type AvailabilityCheck } from "./chat"
 import { LogOutput } from "./highlighting"
 import { Analytics } from "./analytics"
 import { FeatureReview } from "./feature-review"
@@ -58,6 +58,8 @@ function App() {
   const [sharedRevision, setSharedRevision] = useState<string | null>(null)
   const [completion, setCompletion] = useState(false)
   const [chat, setChat] = useState(false)
+  const [availabilityCheck, setAvailabilityCheck] = useState<AvailabilityCheck>("idle")
+  const manualChatCheck = useRef<(() => void) | null>(null)
   const [realtime, setRealtime] = useState(false)
   const [azureRealtime, setAzureRealtime] = useState(false)
   const [complete, setComplete] = useState(true)
@@ -173,7 +175,7 @@ function App() {
     return null
   }
 
-  async function api<T>(path: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
+  const api = useCallback(async function api<T>(path: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
     // Every cancellation surface must revoke queued execution before any network I/O.
     if (body !== undefined && method === "POST" && /^\/runs\/[^/]+\/cancel$/.test(path)) {
       const id = path.split("/")[2]
@@ -199,7 +201,7 @@ function App() {
       return result as T
     }
     return body === undefined ? readWithDeadline(request, signal) : request(signal)
-  }
+  }, [token])
 
   function fail(error: unknown) {
     setError(error instanceof Error ? error.message : String(error))
@@ -209,7 +211,7 @@ function App() {
     setFiles(await api<Entry[]>("/files"))
   }
 
-  async function refreshConfig(signal?: AbortSignal) {
+  const refreshConfig = useCallback(async (signal?: AbortSignal) => {
     const request = ++configRequest.current
     const config = await api<{ execution: boolean; computeruse?: boolean; completion: boolean; chat: boolean; realtime: boolean; azureRealtime: boolean }>("/config", undefined, "GET", signal)
     if (signal?.aborted || request !== configRequest.current) return
@@ -219,7 +221,8 @@ function App() {
     setChat(config.chat)
     setRealtime(config.realtime)
     setAzureRealtime(config.azureRealtime)
-  }
+    return config.chat
+  }, [api])
 
   async function connect(event?: React.FormEvent) {
     event?.preventDefault()
@@ -272,14 +275,14 @@ function App() {
     return observeReadResume(window, refreshOnResume)
   }, [connected])
 
-  const refreshChatConfig = useEffectEvent(refreshConfig)
   useEffect(() => {
     if (!connected || !chatName) return
     const retry = execution && !chat
     let delay = CHAT_RETRY_MIN_MS
     let timer: ReturnType<typeof setTimeout> | undefined
-    let inFlight: AbortController | undefined
+    let inFlight: { controller: AbortController; manual: boolean } | undefined
     let suspended = false
+    setAvailabilityCheck("idle")
 
     function schedule() {
       if (!retry || suspended || document.hidden || inFlight) return
@@ -290,17 +293,26 @@ function App() {
       }, delay)
     }
 
-    async function check() {
-      if (suspended || document.hidden || inFlight) return
+    async function check(manual = false) {
+      if (suspended || document.hidden) return
+      if (manual) setAvailabilityCheck("checking")
+      if (inFlight) {
+        // A manual action can observe an automatic read that's already underway.
+        if (manual) inFlight.manual = true
+        return
+      }
       clearTimeout(timer)
-      const controller = new AbortController()
-      inFlight = controller
+      const request = { controller: new AbortController(), manual }
+      inFlight = request
+      let result: AvailabilityCheck = "failed"
       try {
-        await refreshChatConfig(controller.signal)
+        const available = await refreshConfig(request.controller.signal)
+        result = available === false ? "unavailable" : "idle"
       } catch { /* Retain capabilities on a transient read failure. */ }
       finally {
-        if (inFlight === controller) {
+        if (inFlight === request) {
           inFlight = undefined
+          if (request.manual) setAvailabilityCheck(result)
           schedule()
         }
       }
@@ -308,25 +320,31 @@ function App() {
 
     function cancel() {
       clearTimeout(timer)
-      inFlight?.abort()
+      inFlight?.controller.abort()
       inFlight = undefined
     }
-    const hide = () => { if (document.hidden) cancel() }
-    const suspend = () => { suspended = true; cancel() }
+    function pause() {
+      if (inFlight?.manual) setAvailabilityCheck("idle")
+      cancel()
+    }
+    const hide = () => { if (document.hidden) pause() }
+    const suspend = () => { suspended = true; pause() }
     const restore = () => { suspended = false }
     document.addEventListener("visibilitychange", hide)
     window.addEventListener("pagehide", suspend)
     window.addEventListener("pageshow", restore)
     const stopResume = observeReadResume(window, () => void check())
+    manualChatCheck.current = retry ? () => void check(true) : null
     schedule()
     return () => {
+      manualChatCheck.current = null
       stopResume()
       document.removeEventListener("visibilitychange", hide)
       window.removeEventListener("pagehide", suspend)
       window.removeEventListener("pageshow", restore)
       cancel()
     }
-  }, [connected, token, execution, chat])
+  }, [connected, refreshConfig, execution, chat])
 
   useEffect(() => {
     const focus = () => setWindowFocused(document.hasFocus() && !document.hidden)
@@ -914,7 +932,7 @@ function App() {
     {error && <p role="alert" className="error">{error}</p>}
   </main>
 
-  if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} recheckAvailability />
+  if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} availabilityCheck={availabilityCheck} onCheckAvailability={() => manualChatCheck.current?.()} />
 
   return <div className="app">
     <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div><div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><PerformanceButton buttonRef={performanceButton} open={performanceWindow.inlineOpen && !settings} disabled={settings} onClick={() => performanceWindow.openOrFocus(() => setPerformanceFocus(tab ? { name: tab.name, revision: tab.revision, dirty: dirty(tab), nonempty: !!tab.content.trim() } : null))} /></div></div></header>
@@ -929,7 +947,7 @@ function App() {
     {performanceWindow.render(<PerformancePlaceholder api={api} focused={performanceFocus} files={files} unsavedNames={tabs.filter(dirty).map(item => item.name)} onClose={performanceWindow.close} />, settings)}
     {analytics && <Analytics api={api} active={active} onClose={() => setAnalytics(false)} />}
     {featureReview && <FeatureReview api={api} onClose={() => setFeatureReview(false)} />}
-    {settings && <Settings api={api} onClose={() => setSettings(false)} onChanged={refreshConfig} />}
+    {settings && <Settings api={api} onClose={() => setSettings(false)} onChanged={async () => { await refreshConfig() }} />}
     <div className="workspace" hidden={settings} inert={settings}>
       <aside>
         <div className="sidebar-heading">YOUR WORKSPACE <button title="Refresh file list" aria-label="Refresh file list" onClick={() => void refresh().catch(fail)}>↻</button></div>

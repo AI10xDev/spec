@@ -222,7 +222,8 @@ test("unavailable remote chat directs setup to the build host without a session 
   await question.click({ timeout: 5000 })
   await chat.keyboard.type(draft)
   await expect(question).toHaveValue(draft)
-  await expect(ask).toBeDisabled()
+  await expect(chat.getByRole("button", { name: "Check availability", exact: true })).toBeEnabled()
+  await expect(ask).toHaveCount(0)
   await question.press("Enter")
   await expect(question).toHaveValue(draft)
   await expect(chat.locator(".assistant")).toHaveCount(0)
@@ -262,7 +263,8 @@ test("remote chat recovers after a cached unavailable focus check without a seco
   const resumed = chat.waitForResponse(r => new URL(r.url()).pathname === "/api/config")
   await chat.evaluate(() => window.dispatchEvent(new Event("focus")))
   expect(await (await resumed).json()).toMatchObject({ chat: false })
-  await expect(ask).toBeDisabled()
+  await expect(chat.getByRole("button", { name: "Check availability", exact: true })).toBeEnabled()
+  await expect(ask).toHaveCount(0)
   await expect(ask).toBeEnabled({ timeout: 12000 })
   await expect(warning).toHaveCount(0)
   await expect(question).toHaveValue(draft)
@@ -277,13 +279,75 @@ test("remote chat recovers after a cached unavailable focus check without a seco
 const isConfig = (request: { url(): string }) => new URL(request.url()).pathname === "/api/config"
 const remoteConfig = (chat: boolean) => ({ execution: true, chat, completion: false, realtime: false, azureRealtime: false })
 
-test("persistent remote chat outage backs off without overlapping reads or sending the draft", async ({ page, context }) => {
+test("manual remote chat availability checks preserve the draft and never send it", async ({ page, context }) => {
   const state = await fixture(context, page, { execution: true, chat: false })
   await page.clock.install()
   await page.clock.pauseAt(new Date(Date.now() + 1000))
   const chat = await openChat(page)
   const question = chat.getByRole("textbox", { name: "Your question" })
   const ask = chat.getByRole("button", { name: "Ask", exact: true })
+  const check = chat.getByRole("button", { name: "Check availability", exact: true })
+  const warning = chat.getByText(/AI chat is not configured/)
+  await expect(warning).toBeVisible()
+  await expect(ask).toBeDisabled()
+  await expect(check).toHaveCount(0)
+  await question.fill("Keep this draft")
+  await expect(check).toBeEnabled({ timeout: 2000 })
+  await expect(ask).toHaveCount(0)
+
+  let checks = 0
+  let release!: () => Promise<void>
+  await chat.route("**/api/config", route => {
+    expect(route.request().method()).toBe("GET")
+    if (++checks === 1) {
+      release = () => route.fulfill({ json: remoteConfig(false) })
+      return
+    }
+    if (checks === 2) return route.fulfill({ status: 503, json: { error: "Mock config unavailable" } })
+    return route.fulfill({ json: remoteConfig(true) })
+  })
+  await question.press("Enter")
+  expect(checks).toBe(0)
+  await check.click()
+  await expect.poll(() => checks).toBe(1)
+  await expect(chat.getByRole("button", { name: "Checking…", exact: true })).toBeDisabled()
+  await expect(question).toHaveValue("Keep this draft")
+  await question.fill("Keep this edited draft")
+  await chat.evaluate(() => window.dispatchEvent(new Event("online")))
+  // A resume event and the original retry timer must not start another read.
+  await chat.clock.fastForward(5500)
+  expect(checks).toBe(1)
+  await release()
+  await expect(chat.getByRole("status")).toHaveText(/still unavailable/)
+  await expect(check).toBeEnabled()
+  await expect(question).toHaveValue("Keep this edited draft")
+  expect(state.requests).toHaveLength(0)
+
+  await check.click()
+  await expect(chat.getByRole("status")).toHaveText(/could not check/i)
+  await expect(check).toBeEnabled()
+  await expect(question).toHaveValue("Keep this edited draft")
+  await check.click()
+  await expect(ask).toBeEnabled()
+  await expect(warning).toHaveCount(0)
+  await expect(question).toHaveValue("Keep this edited draft")
+  expect(checks).toBe(3)
+  expect(state.requests).toHaveLength(0)
+  await ask.click()
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.requests).toHaveLength(1)
+  expect(state.requests[0]).toMatchObject({ messages: [{ role: "user", content: "Keep this edited draft" }] })
+  expect(state.mutations).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+test("persistent remote chat outage backs off without overlapping reads or sending the draft", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true, chat: false })
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const check = chat.getByRole("button", { name: "Check availability", exact: true })
   await question.fill("Keep this during the outage")
 
   let checks = 0
@@ -296,6 +360,9 @@ test("persistent remote chat outage backs off without overlapping reads or sendi
   expect(checks).toBe(0)
   await chat.clock.fastForward(1)
   await expect.poll(() => checks).toBe(1)
+  // Manual checks join an already-running automatic request.
+  await check.click()
+  await expect(chat.getByRole("button", { name: "Checking…", exact: true })).toBeDisabled()
   await chat.evaluate(() => {
     window.dispatchEvent(new Event("focus"))
     window.dispatchEvent(new Event("online"))
@@ -305,6 +372,7 @@ test("persistent remote chat outage backs off without overlapping reads or sendi
   const first = chat.waitForResponse(isConfig)
   await release()
   await (await first).finished()
+  await expect(chat.getByRole("status")).toHaveText(/still unavailable/)
 
   for (const [i, delay] of [10_000, 20_000, 30_000, 30_000].entries()) {
     // Let the settled read schedule the next timer before advancing past it.
@@ -315,7 +383,7 @@ test("persistent remote chat outage backs off without overlapping reads or sendi
     await (await next).finished()
     expect(checks).toBe(i + 2)
   }
-  await expect(ask).toBeDisabled()
+  await expect(check).toBeEnabled()
   await question.press("Enter")
   await expect(question).toHaveValue("Keep this during the outage")
   expect(state.requests).toHaveLength(0)
@@ -355,9 +423,12 @@ for (const lifecycle of ["visibility", "page lifecycle"] as const) {
     await suspend(false)
     await chat.clock.fastForward(100)
     await expect.poll(() => checks).toBe(1)
+    await chat.getByRole("button", { name: "Check availability", exact: true }).click()
+    await expect(chat.getByRole("button", { name: "Checking…", exact: true })).toBeDisabled()
     const aborted = chat.waitForEvent("requestfailed", isConfig)
     await suspend(true)
     expect((await aborted).failure()?.errorText).toContain("ERR_ABORTED")
+    await expect(chat.getByRole("status")).toHaveCount(0)
     await chat.clock.fastForward(60_000)
     expect(checks).toBe(1)
     await suspend(false)

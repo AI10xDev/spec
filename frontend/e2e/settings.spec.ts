@@ -503,10 +503,18 @@ test("settings are usable at 320px with keyboard navigation and no hidden worksp
 
 test("an existing chat popup refreshes capabilities on focus without losing its context", async ({ page }) => {
   const state = await workspace(page)
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
   const popupPromise = page.waitForEvent("popup")
   await page.getByRole("button", { name: "Open session chat" }).click()
   const popup = await popupPromise
-  await expect(popup.getByLabel("Your question")).toBeDisabled()
+  const question = popup.getByRole("textbox", { name: "Your question" })
+  const ask = popup.getByRole("button", { name: "Ask", exact: true })
+  const check = popup.getByRole("button", { name: "Check availability", exact: true })
+  const draft = "Keep this question while settings change"
+  await expect(ask).toBeDisabled()
+  await question.fill(draft)
+  await expect(check).toBeEnabled()
   await page.bringToFront()
   await settings(page)
   await page.getByRole("button", { name: "Save settings", exact: true }).click()
@@ -515,8 +523,11 @@ test("an existing chat popup refreshes capabilities on focus without losing its 
   await popup.bringToFront()
   // Headless window managers do not consistently dispatch native focus events.
   await popup.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await popup.clock.fastForward(100)
   await expect.poll(() => state.configReads).toBeGreaterThan(reads)
-  await expect(popup.getByLabel("Your question")).toBeEnabled()
+  await expect(ask).toBeEnabled()
+  await expect(check).toHaveCount(0)
+  await expect(question).toHaveValue(draft)
   await expect(popup.getByRole("heading", { name: "draft.md", exact: true })).toBeVisible()
   await popup.close()
 })
