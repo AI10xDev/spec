@@ -9,6 +9,9 @@
     "lint:session": "biome lint --config-path=biome.json ../session",
     "typecheck": "tsc --noEmit",
     "build": "bun typecheck && vite build",
+    "build:extension": "bun run typecheck && python3 extension-tools/icons.py && vite build --config vite.extension.config.ts",
+    "package:extension": "bun run build:extension && python3 extension-tools/package.py",
+    "test:extension": "bun run build:extension && bun extension-tools/smoke.mjs",
     "test": "node test-output.mjs",
     "test:unit": "vitest run src",
     "test:e2e": "playwright test"

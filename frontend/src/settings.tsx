@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import type { ReactNode } from "react"
 import { StorageSettings } from "./storage-settings"
 import { ExaSettings } from "./exa-settings"
 
@@ -17,7 +18,7 @@ const providers: Record<Provider, { name: string; model: string; endpoint: strin
   huggingface: { name: "Local Hugging Face", model: "", endpoint: "http://127.0.0.1:8000/v1", apiVersion: "" },
 }
 
-export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () => void; onChanged: () => Promise<void> }) {
+export function Settings({ api, onClose, onChanged, gateway }: { api: Api; onClose: () => void; onChanged: () => Promise<void>; gateway?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const submitting = useRef(false)
   const [saved, setSaved] = useState<SettingsView | null>(null)
@@ -110,6 +111,7 @@ export function Settings({ api, onClose, onChanged }: { api: Api; onClose: () =>
     <div className="settings-content">
       <button type="button" disabled={busy || exaBusy} onClick={onClose}>Back to workspace</button>
       <div className="settings-heading"><span className="eyebrow">WORKSPACE / CONFIGURATION</span><h1 id="settings-heading" ref={heading} tabIndex={-1}>AI settings</h1><p>Choose a profile for chat, completion, repository-save and Performance.</p></div>
+      {gateway}
       <p>One active saved profile is shared by this server. Saving replaces it for future profile-backed requests, not running sessions. Staged builder/integrator runs reject saved profiles, including Azure profiles. Realtime voice is configured separately.</p>
       <div className="settings-source">Active configuration: <strong>{!saved ? "Not loaded" : saved.source === "settings" ? "Saved settings" : saved.source === "environment" ? "Server environment" : "None"}</strong>{saved && <span>{providers[saved.provider].name} / {saved.hasApiKey ? "Key configured on server" : "No key configured"}</span>}</div>
       {saved && <section aria-label="Staged build agents"><p>{stagedRoles}</p><p><strong>{saved.source === "settings" ? `Blocked by saved profile: ${providers[saved.provider].name} / ${saved.model}` : "No saved profile; host configuration is still required."}</strong> {saved.source === "settings" ? "Reset to environment before starting or continuing a staged build. This profile does not replace Astra or Sol." : "The chat environment shown above does not select or verify the staged build agents."}</p></section>}
