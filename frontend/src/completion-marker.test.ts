@@ -17,6 +17,21 @@ describe("spec completion marker", () => {
     expect(completionMarker("\nNext", 0)).toEqual({ start: 0, end: 0, text: "# " })
   })
 
+  it("removes only the bare hash on LF and CRLF lines", () => {
+    for (const newline of ["\n", "\r\n"]) {
+      for (const prefix of ["", `First${newline}`]) {
+        for (const indent of ["", "  "]) {
+          const before = `${prefix}${indent}`
+          const after = `${newline}Pending`
+          const value = `${before}#${after}`
+          const edit = completionMarker(value, before.length)
+          expect(edit).toEqual({ start: before.length, end: before.length + 1, text: "" })
+          if (edit) expect(value.slice(0, edit.start) + edit.text + value.slice(edit.end)).toBe(before + after)
+        }
+      }
+    }
+  })
+
   it("leaves actual indented blocks alone but keeps ordinary task indentation eligible", () => {
     for (const indent of ["    ", "\t", " \t", "   \t"]) {
       for (const prefix of ["", "Example:\n\n", "## Example\n", "---\n", "* * *\n", "___\n", "Example\n===\n", "Example\n--\n", "```\n```\n", "~~~\n~~~\n"]) {
