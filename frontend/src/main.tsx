@@ -35,6 +35,10 @@ type ComputeruseStatus = { configured: boolean; local_path: string | null; remot
 type SharedFile = { content: string; revision: string | null }
 const chatName = new URLSearchParams(location.search).get("chat")
 
+// The backend caches negative remote chat capability results for five seconds.
+const CHAT_RETRY_MIN_MS = 5000
+const CHAT_RETRY_MAX_MS = 30_000
+
 function App() {
   const [token, setToken] = useState(() => {
     const fragment = new URLSearchParams(location.hash.slice(1)).get("token")
@@ -205,10 +209,10 @@ function App() {
     setFiles(await api<Entry[]>("/files"))
   }
 
-  async function refreshConfig() {
+  async function refreshConfig(signal?: AbortSignal) {
     const request = ++configRequest.current
-    const config = await api<{ execution: boolean; computeruse?: boolean; completion: boolean; chat: boolean; realtime: boolean; azureRealtime: boolean }>("/config")
-    if (request !== configRequest.current) return
+    const config = await api<{ execution: boolean; computeruse?: boolean; completion: boolean; chat: boolean; realtime: boolean; azureRealtime: boolean }>("/config", undefined, "GET", signal)
+    if (signal?.aborted || request !== configRequest.current) return
     setExecution(config.execution)
     setComputeruseAvailable(config.computeruse === true)
     setCompletion(config.completion)
@@ -264,9 +268,65 @@ function App() {
   }
   const refreshOnResume = useEffectEvent(refreshReads)
   useEffect(() => {
-    if (!connected) return
+    if (!connected || chatName) return
     return observeReadResume(window, refreshOnResume)
   }, [connected])
+
+  const refreshChatConfig = useEffectEvent(refreshConfig)
+  useEffect(() => {
+    if (!connected || !chatName) return
+    const retry = execution && !chat
+    let delay = CHAT_RETRY_MIN_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let inFlight: AbortController | undefined
+    let suspended = false
+
+    function schedule() {
+      if (!retry || suspended || document.hidden || inFlight) return
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        delay = Math.min(delay * 2, CHAT_RETRY_MAX_MS)
+        void check()
+      }, delay)
+    }
+
+    async function check() {
+      if (suspended || document.hidden || inFlight) return
+      clearTimeout(timer)
+      const controller = new AbortController()
+      inFlight = controller
+      try {
+        await refreshChatConfig(controller.signal)
+      } catch { /* Retain capabilities on a transient read failure. */ }
+      finally {
+        if (inFlight === controller) {
+          inFlight = undefined
+          schedule()
+        }
+      }
+    }
+
+    function cancel() {
+      clearTimeout(timer)
+      inFlight?.abort()
+      inFlight = undefined
+    }
+    const hide = () => { if (document.hidden) cancel() }
+    const suspend = () => { suspended = true; cancel() }
+    const restore = () => { suspended = false }
+    document.addEventListener("visibilitychange", hide)
+    window.addEventListener("pagehide", suspend)
+    window.addEventListener("pageshow", restore)
+    const stopResume = observeReadResume(window, () => void check())
+    schedule()
+    return () => {
+      stopResume()
+      document.removeEventListener("visibilitychange", hide)
+      window.removeEventListener("pagehide", suspend)
+      window.removeEventListener("pageshow", restore)
+      cancel()
+    }
+  }, [connected, token, execution, chat])
 
   useEffect(() => {
     const focus = () => setWindowFocused(document.hasFocus() && !document.hidden)
@@ -854,7 +914,7 @@ function App() {
     {error && <p role="alert" className="error">{error}</p>}
   </main>
 
-  if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} />
+  if (chatName) return <Chat name={chatName} api={api} available={chat} execution={execution} realtime={realtime} azureRealtime={azureRealtime} recheckAvailability />
 
   return <div className="app">
     <header className="topbar"><div className="brand"><span className="brand-mark">spec</span><span className="brand-caption">/ {settings ? "settings" : "workspace"}</span></div><div className="topbar-actions"><div className="connection"><i /> Local · Rust + TypeScript</div><div className="analysis-actions">{execution && <button ref={activeRunsButton} aria-expanded={activeRuns} aria-controls="active-runs" onClick={() => setActiveRuns(!activeRuns)}>Active runs</button>}<button aria-current={settings ? "page" : undefined} onClick={() => setSettings(true)}>Settings</button><button title="analytics" disabled={settings} onClick={() => setAnalytics(true)}>Analytics</button><PerformanceButton buttonRef={performanceButton} open={performanceWindow.inlineOpen && !settings} disabled={settings} onClick={() => performanceWindow.openOrFocus(() => setPerformanceFocus(tab ? { name: tab.name, revision: tab.revision, dirty: dirty(tab), nonempty: !!tab.content.trim() } : null))} /></div></div></header>

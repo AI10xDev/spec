@@ -213,6 +213,7 @@ test("unavailable remote chat directs setup to the build host without a session 
   await expect(warning).toContainText("build host's Azure configuration for azure/gpt-6.3-astra, azure/gpt-6.2-astra, or legacy azure/gpt-6-astra")
   await expect(warning).toContainText("no session ID is needed")
   await expect(warning).toContainText("return to this window to refresh chat availability")
+  await expect(warning).toContainText("rechecks availability periodically while visible")
   await expect(warning).toContainText("Remote failures do not fall back to local AI")
   await expect(chat.getByRole("region", { name: "Chat context" })).toContainText("saving an execution profile blocks staged builds")
   const question = chat.getByRole("textbox", { name: "Your question" })
@@ -244,6 +245,132 @@ test("unavailable remote chat directs setup to the build host without a session 
   expect(state.requests[0]).toMatchObject({ messages: [{ role: "user", content: draft }] })
   expect(state.mutations).toEqual([])
 })
+
+test("remote chat recovers after a cached unavailable focus check without a second focus", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true, chat: false })
+  const chat = await openChat(page)
+  const warning = chat.getByText(/AI chat is not configured/)
+  await expect(warning).toContainText("remote chat is not configured or is unavailable")
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const ask = chat.getByRole("button", { name: "Ask", exact: true })
+  const draft = "Keep this draft through recovery"
+  await question.fill(draft)
+  let checks = 0
+  await chat.route("**/api/config", route => route.fulfill({ json: {
+    execution: true, chat: ++checks > 1, completion: false, realtime: false, azureRealtime: false,
+  } }))
+  const resumed = chat.waitForResponse(r => new URL(r.url()).pathname === "/api/config")
+  await chat.evaluate(() => window.dispatchEvent(new Event("focus")))
+  expect(await (await resumed).json()).toMatchObject({ chat: false })
+  await expect(ask).toBeDisabled()
+  await expect(ask).toBeEnabled({ timeout: 12000 })
+  await expect(warning).toHaveCount(0)
+  await expect(question).toHaveValue(draft)
+  expect(state.requests).toHaveLength(0)
+  await ask.click()
+  await expect(chat.locator(".assistant")).toContainText("Mock assistant answer")
+  expect(state.requests).toHaveLength(1)
+  expect(state.mutations).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
+const isConfig = (request: { url(): string }) => new URL(request.url()).pathname === "/api/config"
+const remoteConfig = (chat: boolean) => ({ execution: true, chat, completion: false, realtime: false, azureRealtime: false })
+
+test("persistent remote chat outage backs off without overlapping reads or sending the draft", async ({ page, context }) => {
+  const state = await fixture(context, page, { execution: true, chat: false })
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
+  const chat = await openChat(page)
+  const question = chat.getByRole("textbox", { name: "Your question" })
+  const ask = chat.getByRole("button", { name: "Ask", exact: true })
+  await question.fill("Keep this during the outage")
+
+  let checks = 0
+  let release!: () => Promise<void>
+  await chat.route("**/api/config", route => {
+    if (++checks > 1) return route.fulfill({ json: remoteConfig(false) })
+    release = () => route.fulfill({ json: remoteConfig(false) })
+  })
+  await chat.clock.fastForward(4999)
+  expect(checks).toBe(0)
+  await chat.clock.fastForward(1)
+  await expect.poll(() => checks).toBe(1)
+  await chat.evaluate(() => {
+    window.dispatchEvent(new Event("focus"))
+    window.dispatchEvent(new Event("online"))
+  })
+  await chat.clock.fastForward(40_000)
+  expect(checks).toBe(1)
+  const first = chat.waitForResponse(isConfig)
+  await release()
+  await (await first).finished()
+
+  for (const [i, delay] of [10_000, 20_000, 30_000, 30_000].entries()) {
+    // Let the settled read schedule the next timer before advancing past it.
+    await chat.clock.fastForward(delay - 1000)
+    expect(checks).toBe(i + 1)
+    const next = chat.waitForResponse(isConfig)
+    await chat.clock.fastForward(2000)
+    await (await next).finished()
+    expect(checks).toBe(i + 2)
+  }
+  await expect(ask).toBeDisabled()
+  await question.press("Enter")
+  await expect(question).toHaveValue("Keep this during the outage")
+  expect(state.requests).toHaveLength(0)
+})
+
+for (const lifecycle of ["visibility", "page lifecycle"] as const) {
+  test(`remote chat cancels checks on ${lifecycle} changes and ignores late unavailability`, async ({ page, context }) => {
+    const state = await fixture(context, page, { execution: true, chat: false })
+    await page.clock.install()
+    await page.clock.pauseAt(new Date(Date.now() + 1000))
+    const chat = await openChat(page)
+    const question = chat.getByRole("textbox", { name: "Your question" })
+    const ask = chat.getByRole("button", { name: "Ask", exact: true })
+    await question.fill("Keep this through suspension")
+    const suspend = (hidden: boolean) => chat.evaluate(({ lifecycle, hidden }) => {
+      if (lifecycle === "visibility") {
+        Object.defineProperty(document, "hidden", { value: hidden, configurable: true })
+        document.dispatchEvent(new Event("visibilitychange"))
+      } else {
+        window.dispatchEvent(new PageTransitionEvent(hidden ? "pagehide" : "pageshow", { persisted: true }))
+      }
+    }, { lifecycle, hidden })
+
+    let checks = 0
+    let releaseLate!: () => Promise<void>
+    await chat.route("**/api/config", route => {
+      if (++checks === 1) {
+        releaseLate = () => route.fulfill({ json: remoteConfig(false) }).catch(() => {})
+        return
+      }
+      return route.fulfill({ json: remoteConfig(true) })
+    })
+    await suspend(true)
+    await chat.clock.fastForward(60_000)
+    expect(checks).toBe(0)
+
+    await suspend(false)
+    await chat.clock.fastForward(100)
+    await expect.poll(() => checks).toBe(1)
+    const aborted = chat.waitForEvent("requestfailed", isConfig)
+    await suspend(true)
+    expect((await aborted).failure()?.errorText).toContain("ERR_ABORTED")
+    await chat.clock.fastForward(60_000)
+    expect(checks).toBe(1)
+    await suspend(false)
+    await chat.clock.fastForward(100)
+    await expect(ask).toBeEnabled()
+    await releaseLate()
+    await chat.clock.fastForward(60_000)
+    expect(checks).toBe(2)
+    await expect(ask).toBeEnabled()
+    await expect(question).toHaveValue("Keep this through suspension")
+    expect(state.requests).toHaveLength(0)
+  })
+}
 
 test("Shift+Tab accepts a visible ghost suggestion, with one undo step", async ({ page, context }) => {
   await fixture(context, page, { completion: true })
