@@ -8,6 +8,8 @@ entitlement. Basic editing needs no model account, API key, GPU, or SSH host.
 Spec runs a local Rust server that serves the browser UI and stores your specs.
 Use the [installation guide](docs/INSTALLATION.md) for full configuration and
 [Realtime voice guide](docs/realtime.md) for provider details.
+To build a compatible gateway for the Chrome extension, see the
+[WebSocket gateway skills specification](docs/WSG_SKILLS.md).
 
 ## 1. Choose the host and prepare tools
 

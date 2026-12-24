@@ -1,11 +1,36 @@
 import type { Output } from "./tabs"
 import { normalizeTerminal } from "./terminal"
 
+const cleanTerminal = (value: string) => normalizeTerminal(value.replace(/\r\n?/g, "\n"))
+
+export function sessionOutputMarkdown(output: Output): Blob {
+  const metadata = (value: string) => cleanTerminal(value).replace(/[\n\t]/g, " ").replace(/[\\`*_~\[\]<>&]/g, "\\$&")
+  const logs = cleanTerminal(output.output) || "No output received."
+  // A closing fence cannot be longer than any backtick run in the log.
+  let fenceLength = 3
+  for (const match of logs.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1)
+  const fence = "`".repeat(fenceLength)
+  const header = [
+    "# Spec Session Output", "",
+    `- **Spec:** ${metadata(output.name)}`,
+    `- **Run:** ${metadata(output.id)}`,
+    `- **Harness status:** ${metadata(output.status)}`,
+    `- **Exported:** ${new Date().toISOString()}`, "",
+    "Snapshot of available output only. Later output and unsent follow-ups are not included. CLI success alone does not verify saved changes.", "",
+  ]
+  if (output.recoverable) header.push("Completion is not confirmed; this session may still be running.", "")
+  if (output.transportUnavailable) header.push("Connection unavailable: this snapshot contains the last received output; status may be stale.", "")
+  if (output.truncated) header.push("Older output was truncated. This Markdown export includes only the available log tail, not the full session.", "")
+  header.push("## Output & logs", "", `${fence}text`, "")
+  // The newline before the closing fence is structural, not part of the log.
+  return new Blob([header.join("\n"), logs, `\n${fence}\n`], { type: "text/markdown;charset=utf-8" })
+}
+
 export async function sessionOutputPdf(output: Output): Promise<Blob> {
   const exported = new Date().toISOString()
   const { jsPDF } = await import("jspdf")
   const doc = new jsPDF({ unit: "mm", format: "a4" })
-  const clean = (value: string) => normalizeTerminal(value.replace(/\r\n?/g, "\n")).replace(/\t/g, "    ")
+  const clean = (value: string) => cleanTerminal(value).replace(/\t/g, "    ")
   const values = [output.name, output.id, output.status, output.output].map(clean)
   // Built-in PDF fonts cannot represent all CLI glyphs; make substitutions explicit.
   const unsupported = /[^\x20-\x7e\n]/u

@@ -202,6 +202,8 @@ h2 { margin: 8px 0 0; font-size: 17px; font-weight: 500; overflow-wrap: anywhere
 .repository-controls button { font-size: 11px; }
 .output-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 24px; color: var(--muted); font-size: 11px; }
 .output-controls label { display: flex; align-items: center; gap: 6px; }
+.output-downloads { justify-content: flex-start; }
+.output-downloads .error { flex-basis: 100%; min-width: 0; }
 .output-selector { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-bottom: 1px solid var(--border); }
 .output-selector button { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: 11px; }
 .output-selector button[aria-pressed=true] { background: var(--selected); border-color: var(--selected-border); color: var(--accent); }

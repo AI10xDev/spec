@@ -1,5 +1,7 @@
 # Spec WebSocket gateway (v1)
 
+For implementation stages and acceptance tests, see the [WebSocket gateway skills specification](WSG_SKILLS.md).
+
 The Chrome client uses authenticated application messages, **not SSH over the browser socket**. The ordinary Rust-served UI continues to use local HTTP and its existing CSP. The trusted backend owns the workspace, SSH target, keys, host verification, approval checks and job lifecycle. Configure only a gateway you trust with all data you open or enter in that workspace.
 
 ## Wire contract
